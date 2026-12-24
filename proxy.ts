@@ -15,16 +15,28 @@ function isProtectedOwnerPath(pathname: string) {
   )
 }
 
+function needsSessionRefresh(pathname: string) {
+  return (
+    isProtectedAdminPath(pathname) ||
+    isProtectedOwnerPath(pathname) ||
+    pathname === '/login' ||
+    pathname.startsWith('/auth/')
+  )
+}
+
 export async function proxy(request: NextRequest) {
+  const pathname = request.nextUrl.pathname
+
+  // Fast path: skip Supabase network round-trip on public pages & public APIs
+  if (!isSupabaseConfigured() || !needsSessionRefresh(pathname)) {
+    return NextResponse.next()
+  }
+
   let response = NextResponse.next({
     request: {
       headers: request.headers,
     },
   })
-
-  if (!isSupabaseConfigured()) {
-    return response
-  }
 
   const { url, anonKey } = getSupabaseEnv()
   const supabase = createServerClient(url, anonKey, {
@@ -46,10 +58,8 @@ export async function proxy(request: NextRequest) {
     },
   })
 
-  const pathname = request.nextUrl.pathname
   const needsAuthCheck = isProtectedAdminPath(pathname) || isProtectedOwnerPath(pathname)
 
-  // Always refresh session cookies; inspect user + role on protected routes.
   const {
     data: { user },
   } = await supabase.auth.getUser()

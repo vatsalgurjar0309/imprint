@@ -16,13 +16,14 @@ import {
   Menu,
   Printer,
   QrCode,
+  RefreshCw,
   Settings,
   Users,
   X,
 } from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { useStore } from '@/components/store-provider'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils'
 
@@ -49,9 +50,18 @@ export function DashboardShell({
 }) {
   const pathname = usePathname()
   const router = useRouter()
-  const { shop, settings, orders } = useStore()
+  const { shop, settings, orders, isRefreshing, refreshOrders } = useStore()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
+  const [refreshedNotice, setRefreshedNotice] = useState(false)
+
+  async function handleRefresh() {
+    const res = await refreshOrders()
+    if (res) {
+      setRefreshedNotice(true)
+      window.setTimeout(() => setRefreshedNotice(false), 2000)
+    }
+  }
 
   async function handleSignOut() {
     setSigningOut(true)
@@ -224,7 +234,7 @@ export function DashboardShell({
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             <span
               className={cn(
                 'hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium sm:inline-flex',
@@ -242,13 +252,30 @@ export function DashboardShell({
               />
               {settings.acceptingOrders ? 'Accepting orders' : 'Orders paused'}
             </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isRefreshing}
+              onClick={handleRefresh}
+              aria-label="Refresh orders"
+              className="h-8 gap-1.5 px-2.5"
+            >
+              <RefreshCw
+                className={cn('size-3.5', isRefreshing && 'animate-spin')}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">
+                {isRefreshing ? 'Refreshing…' : refreshedNotice ? 'Updated' : 'Refresh'}
+              </span>
+            </Button>
             <Link
               href={`/shop/${shop.slug}`}
               className={cn(buttonVariants({ variant: 'outline' }), 'h-8 px-3')}
             >
               <ExternalLink className="size-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">View shop page</span>
-              <span className="sm:hidden">Shop page</span>
+              <span className="sm:hidden">Shop</span>
             </Link>
           </div>
         </header>

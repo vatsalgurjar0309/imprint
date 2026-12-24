@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { FileText, Search } from 'lucide-react'
+import { FileText, Loader2, Search } from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { OrderTimeline } from '@/components/order-timeline'
 import { StatusBadge } from '@/components/status-badge'
@@ -17,46 +17,73 @@ import {
   normalizePhone,
 } from '@/lib/format'
 import { describePreferences } from '@/lib/pricing'
+import type { Order, Shop } from '@/lib/types'
 
 export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
   const { orders, shop } = useStore()
   const [orderId, setOrderId] = useState(initialOrderId ?? '')
   const [phone, setPhone] = useState('')
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [resultId, setResultId] = useState<string | null>(null)
+  const [result, setResult] = useState<Order | null>(null)
+  const [resultShop, setResultShop] = useState<Shop | null>(null)
 
-  const result = resultId
-    ? (orders.find((order) => order.id === resultId) ?? null)
-    : null
-
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const normalizedId = orderId.trim().toUpperCase()
     const normalizedPhone = normalizePhone(phone)
 
     if (!normalizedId || normalizedPhone.length !== 10) {
-      setResultId(null)
+      setResult(null)
       setError('Enter your order ID and your 10-digit mobile number.')
       return
     }
 
-    const match = orders.find(
-      (order) =>
-        order.id.toUpperCase() === normalizedId &&
-        normalizePhone(order.customerPhone) === normalizedPhone,
-    )
-
-    if (!match) {
-      setResultId(null)
-      setError(
-        'We couldn’t find an order with those details. Check the order ID and mobile number and try again.',
-      )
-      return
-    }
-
+    setLoading(true)
     setError('')
-    setResultId(match.id)
+    try {
+      const res = await fetch(
+        `/api/track?order=${encodeURIComponent(normalizedId)}&phone=${encodeURIComponent(normalizedPhone)}`,
+        { cache: 'no-store' },
+      )
+      if (res.ok) {
+        const json = await res.json()
+        setResult(json.order as Order)
+        setResultShop((json.shop as Shop | null) ?? shop)
+        return
+      }
+
+      if (res.status === 404) {
+        setResult(null)
+        setError(
+          'We couldn’t find an order with those details. Check the order ID and mobile number and try again.',
+        )
+        return
+      }
+
+      // Fallback to in-memory prototype list only if API is unconfigured
+      const localMatch = orders.find(
+        (o) =>
+          o.id.toUpperCase() === normalizedId &&
+          normalizePhone(o.customerPhone) === normalizedPhone,
+      )
+      if (localMatch) {
+        setResult(localMatch)
+        setResultShop(shop)
+        return
+      }
+
+      setResult(null)
+      setError('Unable to check order status right now.')
+    } catch {
+      setResult(null)
+      setError('Network error while checking order status.')
+    } finally {
+      setLoading(false)
+    }
   }
+
+  const displayShop = resultShop ?? shop
 
   return (
     <div className="min-h-screen bg-background">
@@ -64,10 +91,10 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
         <div className="mx-auto flex h-16 max-w-2xl items-center justify-between px-4 sm:px-6">
           <Logo />
           <Link
-            href="/shop/sharma-digital-press"
+            href="/login"
             className="text-sm font-medium text-primary underline-offset-2 hover:underline"
           >
-            Place a new order
+            Shop Login
           </Link>
         </div>
       </header>
@@ -97,7 +124,7 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
                   id="track-order-id"
                   value={orderId}
                   onChange={(event) => setOrderId(event.target.value.toUpperCase())}
-                  placeholder="e.g. PF-1042"
+                  placeholder="e.g. PF-1049"
                   autoCapitalize="characters"
                   autoComplete="off"
                   aria-invalid={!!error}
@@ -130,25 +157,14 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
             {error ? <ErrorText>{error}</ErrorText> : null}
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <Button type="submit" className="h-10 gap-2 px-4">
-                <Search className="size-4" aria-hidden="true" />
-                Track Order
+              <Button type="submit" className="h-10 gap-2 px-4" disabled={loading}>
+                {loading ? (
+                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Search className="size-4" aria-hidden="true" />
+                )}
+                {loading ? 'Checking…' : 'Track Order'}
               </Button>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Testing the prototype?{' '}
-                <button
-                  type="button"
-                  className="font-medium text-primary underline underline-offset-2 hover:text-primary/80"
-                  onClick={() => {
-                    setOrderId('PF-1042')
-                    setPhone('9876543210')
-                    setError('')
-                    setResultId('PF-1042')
-                  }}
-                >
-                  Try demo order PF-1042
-                </button>
-              </p>
             </div>
           </form>
         </Panel>
@@ -189,8 +205,8 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <p className="text-xs text-muted-foreground">Shop</p>
-                  <p className="mt-0.5 text-sm font-medium text-foreground">{shop.name}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">{shop.address}</p>
+                  <p className="mt-0.5 text-sm font-medium text-foreground">{displayShop.name}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{displayShop.address}</p>
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Estimated price</p>
@@ -218,7 +234,7 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
                 variant="ghost"
                 size="sm"
                 onClick={() => {
-                  setResultId(null)
+                  setResult(null)
                   setOrderId('')
                   setPhone('')
                   setError('')

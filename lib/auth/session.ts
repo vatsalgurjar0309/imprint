@@ -1,5 +1,6 @@
 import 'server-only'
 
+import { cache } from 'react'
 import { redirect } from 'next/navigation'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
@@ -36,8 +37,9 @@ export interface ServerAuthContext {
 /**
  * Resolves the authenticated user and their database profile + shop membership
  * strictly on the server using verified Supabase Auth (`getUser()`).
+ * Memoized per React server render request via `cache()`.
  */
-export async function getServerAuthContext(): Promise<ServerAuthContext | null> {
+export const getServerAuthContext = cache(async (): Promise<ServerAuthContext | null> => {
   const supabase = await createSupabaseServerClient()
   const {
     data: { user },
@@ -46,11 +48,21 @@ export async function getServerAuthContext(): Promise<ServerAuthContext | null> 
 
   if (error || !user) return null
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('id, full_name, email, phone_number, role')
-    .eq('id', user.id)
-    .maybeSingle()
+  // Fetch profile and shop membership in parallel to minimize latency
+  const [{ data: profile }, { data: memberRow }] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('id, full_name, email, phone_number, role')
+      .eq('id', user.id)
+      .maybeSingle(),
+    supabase
+      .from('shop_members')
+      .select('shop_id, role')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+  ])
 
   const role: UserRole = profile?.role ?? 'customer'
   const fullName =
@@ -61,46 +73,34 @@ export async function getServerAuthContext(): Promise<ServerAuthContext | null> 
 
   let membership: AuthShopMembership | null = null
 
-  if (role === 'shop_owner' || role === 'shop_staff') {
-    const { data: memberRow } = await supabase
-      .from('shop_members')
-      .select('shop_id, role')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: true })
-      .limit(1)
+  if ((role === 'shop_owner' || role === 'shop_staff') && memberRow) {
+    const admin = createSupabaseAdminClient()
+    const { data: shopRow } = await admin
+      .from('shops')
+      .select(
+        'id, shop_code, name, slug, address, city, state, pincode, contact_number, operating_hours, logo_url, status',
+      )
+      .eq('id', memberRow.shop_id)
       .maybeSingle()
 
-    if (memberRow) {
-      // Read the shop (including suspended status) using admin client after verifying user's membership
-      // so suspended shop owners receive an accurate suspension state instead of a generic 404.
-      const admin = createSupabaseAdminClient()
-      const { data: shopRow } = await admin
-        .from('shops')
-        .select(
-          'id, shop_code, name, slug, address, city, state, pincode, contact_number, operating_hours, logo_url, status',
-        )
-        .eq('id', memberRow.shop_id)
-        .maybeSingle()
-
-      if (shopRow) {
-        membership = {
-          shopId: memberRow.shop_id,
-          memberRole: memberRow.role,
-          shop: {
-            id: shopRow.id,
-            shopCode: shopRow.shop_code,
-            name: shopRow.name,
-            slug: shopRow.slug,
-            address: shopRow.address,
-            city: shopRow.city,
-            state: shopRow.state,
-            pincode: shopRow.pincode,
-            contactNumber: shopRow.contact_number,
-            operatingHours: shopRow.operating_hours,
-            logoUrl: shopRow.logo_url,
-            status: shopRow.status,
-          },
-        }
+    if (shopRow) {
+      membership = {
+        shopId: memberRow.shop_id,
+        memberRole: memberRow.role,
+        shop: {
+          id: shopRow.id,
+          shopCode: shopRow.shop_code,
+          name: shopRow.name,
+          slug: shopRow.slug,
+          address: shopRow.address,
+          city: shopRow.city,
+          state: shopRow.state,
+          pincode: shopRow.pincode,
+          contactNumber: shopRow.contact_number,
+          operatingHours: shopRow.operating_hours,
+          logoUrl: shopRow.logo_url,
+          status: shopRow.status,
+        },
       }
     }
   }
@@ -113,7 +113,7 @@ export async function getServerAuthContext(): Promise<ServerAuthContext | null> 
     role,
     membership,
   }
-}
+})
 
 export async function requireSuperAdminPage(): Promise<ServerAuthContext> {
   const ctx = await getServerAuthContext()

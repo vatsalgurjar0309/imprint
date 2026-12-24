@@ -171,6 +171,7 @@ export function OrderDetailsDialog({
       <DocumentPreviewDialog
         open={previewOpen}
         onOpenChange={setPreviewOpen}
+        orderId={order.id}
         document={document}
         preferences={preferences}
         customerName={order.customerName}

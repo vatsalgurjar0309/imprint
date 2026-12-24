@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Check, CheckCircle2, Eye, FileText, Inbox, X } from 'lucide-react'
+import { Check, CheckCircle2, Eye, FileText, Inbox, RefreshCw, X } from 'lucide-react'
 import { DocumentPreviewDialog } from '@/components/document-preview-dialog'
 import { PriorityBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
@@ -37,7 +37,7 @@ const REJECT_REASONS = [
 ]
 
 export function NewOrders() {
-  const { orders, now, acceptOrder, rejectOrder } = useStore()
+  const { orders, now, acceptOrder, rejectOrder, isRefreshing, refreshOrders } = useStore()
   const [feedback, setFeedback] = useState('')
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null)
   const [rejectTarget, setRejectTarget] = useState<Order | null>(null)
@@ -80,9 +80,31 @@ export function NewOrders() {
         title="New Orders"
         description="Incoming printing orders waiting for your approval. Preview the document, then accept or reject."
         actions={
-          <span className="inline-flex h-9 items-center rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground">
-            {newOrders.length} waiting
-          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isRefreshing}
+              onClick={async () => {
+                const res = await refreshOrders()
+                if (res) {
+                  setFeedback(
+                    `Checked for new orders · ${res.newCount} waiting.`,
+                  )
+                }
+              }}
+              className="h-9 gap-1.5 px-3"
+            >
+              <RefreshCw
+                className={cn('size-3.5', isRefreshing && 'animate-spin')}
+                aria-hidden="true"
+              />
+              {isRefreshing ? 'Checking…' : 'Refresh'}
+            </Button>
+            <span className="inline-flex h-9 items-center rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground">
+              {newOrders.length} waiting
+            </span>
+          </div>
         }
       />
 
@@ -229,6 +251,7 @@ export function NewOrders() {
         onOpenChange={(open) => {
           if (!open) setPreviewOrder(null)
         }}
+        orderId={previewOrder?.id}
         document={previewOrder?.document ?? null}
         preferences={previewOrder?.preferences}
         customerName={previewOrder?.customerName}

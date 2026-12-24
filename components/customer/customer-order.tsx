@@ -2,7 +2,19 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Check, Clock, Info, MapPin, Printer, Search, Store, User } from 'lucide-react'
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  Info,
+  Loader2,
+  MapPin,
+  Printer,
+  Search,
+  ShieldCheck,
+  Store,
+  User,
+} from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { OrderConfirmation } from '@/components/customer/confirmation'
 import { OrderSummary } from '@/components/customer/order-summary'
@@ -15,6 +27,7 @@ import { Input } from '@/components/ui/input'
 import { ErrorText } from '@/components/section'
 import { isValidPhone, normalizePhone } from '@/lib/format'
 import { calculatePrice, parsePageRange } from '@/lib/pricing'
+import { createSupabaseBrowserClient } from '@/lib/supabase/client'
 import type {
   Order,
   PreferenceDraft,
@@ -34,8 +47,10 @@ const DEFAULT_DRAFT: PreferenceDraft = {
   staple: false,
 }
 
+const SMS_OTP_ENABLED = process.env.NEXT_PUBLIC_SMS_OTP_ENABLED === 'true'
+
 export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
-  const { shop, pricing, settings, vault, customer, placeOrder } = useStore()
+  const { shop, pricing, settings, vault } = useStore()
 
   const prefilledVaultDoc = prefillDocId
     ? vault.find((item) => item.id === prefillDocId)
@@ -50,14 +65,25 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
         }
       : null,
   )
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const [sourceLabel, setSourceLabel] = useState<string | null>(
     prefilledVaultDoc ? 'Loaded from your Document Vault' : null,
   )
   const [draft, setDraft] = useState<PreferenceDraft>(DEFAULT_DRAFT)
-  const [name, setName] = useState(customer.name)
-  const [phone, setPhone] = useState(customer.phone)
+  const [name, setName] = useState('')
+  const [phone, setPhone] = useState('')
   const [attempted, setAttempted] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState('')
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null)
+
+  // Real Supabase Phone OTP state (active when SMS_OTP_ENABLED is true)
+  const [otpSent, setOtpSent] = useState(false)
+  const [otpCode, setOtpCode] = useState('')
+  const [otpVerified, setOtpVerified] = useState(false)
+  const [otpBusy, setOtpBusy] = useState(false)
+  const [otpMessage, setOtpMessage] = useState('')
+  const [otpError, setOtpError] = useState('')
 
   const selectedPages = document
     ? draft.pageSelection === 'all'
@@ -93,8 +119,11 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
   const nameError = attempted && name.trim().length < 2
   const phoneError = attempted && !isValidPhone(phone)
 
-  const step1Done = !!document
-  const step4Done = name.trim().length >= 2 && isValidPhone(phone)
+  const step1Done = !!document && !!uploadedFile
+  const step4Done =
+    name.trim().length >= 2 &&
+    isValidPhone(phone) &&
+    (!SMS_OTP_ENABLED || otpVerified)
   const currentStep = !step1Done ? 1 : !step4Done ? 4 : 5
 
   function stateFor(step: number): StepState {
@@ -107,9 +136,11 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
     setDraft((current) => ({ ...current, ...patch }))
   }
 
-  function handleDocumentChange(next: PrintDocument | null) {
+  function handleDocumentChange(next: PrintDocument | null, file: File | null) {
     setDocument(next)
+    setUploadedFile(file)
     setSourceLabel(null)
+    setSubmitError('')
     setDraft((current) => ({
       ...current,
       pageSelection: 'all',
@@ -119,27 +150,113 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
     }))
   }
 
-  function handleSubmit() {
-    setAttempted(true)
-    if (!document || !breakdown || rangeInvalid || !settings.acceptingOrders) return
-    if (name.trim().length < 2 || !isValidPhone(phone)) return
+  async function handleSendOtp() {
+    setOtpError('')
+    setOtpMessage('')
+    const digits = normalizePhone(phone)
+    if (digits.length !== 10) {
+      setOtpError('Enter a valid 10-digit mobile number first.')
+      return
+    }
+    setOtpBusy(true)
+    try {
+      const supabase = createSupabaseBrowserClient()
+      const { error } = await supabase.auth.signInWithOtp({
+        phone: `+91${digits}`,
+      })
+      if (error) {
+        setOtpError(error.message)
+      } else {
+        setOtpSent(true)
+        setOtpMessage('OTP sent via SMS to +91 ' + digits)
+      }
+    } catch {
+      setOtpError('Unable to send OTP right now.')
+    } finally {
+      setOtpBusy(false)
+    }
+  }
 
-    const order = placeOrder({
-      customerName: name.trim(),
-      customerPhone: normalizePhone(phone),
-      document,
-      preferences,
-    })
-    setSubmittedOrder(order)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+  async function handleVerifyOtp() {
+    setOtpError('')
+    setOtpMessage('')
+    const digits = normalizePhone(phone)
+    if (digits.length !== 10 || otpCode.trim().length < 4) {
+      setOtpError('Enter the OTP sent to your phone.')
+      return
+    }
+    setOtpBusy(true)
+    try {
+      const supabase = createSupabaseBrowserClient()
+      const { error } = await supabase.auth.verifyOtp({
+        phone: `+91${digits}`,
+        token: otpCode.trim(),
+        type: 'sms',
+      })
+      if (error) {
+        setOtpError(error.message)
+      } else {
+        setOtpVerified(true)
+        setOtpMessage('Mobile number verified.')
+      }
+    } catch {
+      setOtpError('OTP verification failed. Try again.')
+    } finally {
+      setOtpBusy(false)
+    }
+  }
+
+  async function handleSubmit() {
+    setAttempted(true)
+    setSubmitError('')
+
+    if (!document || !uploadedFile || !breakdown || rangeInvalid || !settings.acceptingOrders) {
+      return
+    }
+    if (name.trim().length < 2 || !isValidPhone(phone)) return
+    if (SMS_OTP_ENABLED && !otpVerified) {
+      setSubmitError('Please verify your mobile number via OTP before submitting.')
+      return
+    }
+
+    setSubmitting(true)
+    try {
+      const formData = new FormData()
+      formData.append('file', uploadedFile)
+      formData.append('shopId', shop.id)
+      formData.append('shopSlug', shop.slug)
+      formData.append('customerName', name.trim())
+      formData.append('customerPhone', normalizePhone(phone))
+      formData.append('pageCount', String(document.pages))
+      formData.append('preferences', JSON.stringify(preferences))
+
+      const res = await fetch('/api/orders', {
+        method: 'POST',
+        body: formData,
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setSubmitError(json.error || 'Could not submit your order. Please try again.')
+        return
+      }
+
+      setSubmittedOrder(json.order as Order)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch {
+      setSubmitError('Network error while uploading your document. Please try again.')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   function handleNewOrder() {
     setSubmittedOrder(null)
     setDocument(null)
+    setUploadedFile(null)
     setSourceLabel(null)
     setDraft(DEFAULT_DRAFT)
     setAttempted(false)
+    setSubmitError('')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -220,7 +337,6 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
               </p>
             </div>
 
-            {/* Compact horizontal step indicator */}
             <ol
               aria-label="Order steps"
               className="mb-5 grid grid-cols-5 gap-1.5 rounded-xl border border-border bg-card p-3 shadow-[0_1px_2px_rgba(20,28,43,0.04)]"
@@ -262,8 +378,7 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
               <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-sm text-warning">
                 <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <p className="leading-relaxed">
-                  This shop is not accepting new orders right now. You can still explore
-                  the page, but orders are disabled.
+                  This shop is not accepting new orders right now.
                 </p>
               </div>
             ) : null}
@@ -277,6 +392,7 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
               >
                 <UploadStep
                   document={document}
+                  file={uploadedFile}
                   sourceLabel={sourceLabel}
                   onChange={handleDocumentChange}
                 />
@@ -349,22 +465,38 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
                     >
                       Mobile number
                     </label>
-                    <Input
-                      id="customer-phone"
-                      type="tel"
-                      inputMode="numeric"
-                      autoComplete="tel"
-                      value={phone}
-                      onChange={(event) =>
-                        setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))
-                      }
-                      placeholder="10-digit mobile number"
-                      aria-invalid={phoneError}
-                      aria-describedby={
-                        phoneError ? 'customer-phone-error' : 'customer-phone-help'
-                      }
-                      className="h-10 bg-card"
-                    />
+                    <div className="flex gap-2">
+                      <Input
+                        id="customer-phone"
+                        type="tel"
+                        inputMode="numeric"
+                        autoComplete="tel"
+                        value={phone}
+                        disabled={otpVerified}
+                        onChange={(event) => {
+                          setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))
+                          setOtpSent(false)
+                          setOtpVerified(false)
+                        }}
+                        placeholder="10-digit mobile number"
+                        aria-invalid={phoneError}
+                        aria-describedby={
+                          phoneError ? 'customer-phone-error' : 'customer-phone-help'
+                        }
+                        className="h-10 bg-card"
+                      />
+                      {SMS_OTP_ENABLED && !otpVerified ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={otpBusy || normalizePhone(phone).length !== 10}
+                          onClick={handleSendOtp}
+                          className="h-10 shrink-0 px-3"
+                        >
+                          {otpBusy ? 'Sending…' : otpSent ? 'Resend' : 'Send OTP'}
+                        </Button>
+                      ) : null}
+                    </div>
                     {phoneError ? (
                       <div id="customer-phone-error">
                         <ErrorText>Enter a valid 10-digit mobile number.</ErrorText>
@@ -379,35 +511,85 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
                     )}
                   </div>
                 </div>
+
+                {SMS_OTP_ENABLED && otpSent && !otpVerified ? (
+                  <div className="mt-4 flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
+                    <Input
+                      value={otpCode}
+                      inputMode="numeric"
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Enter 6-digit SMS OTP"
+                      className="h-9 max-w-[200px] bg-card font-mono"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={otpBusy || otpCode.length < 4}
+                      onClick={handleVerifyOtp}
+                      className="h-9 px-4"
+                    >
+                      {otpBusy ? 'Verifying…' : 'Verify OTP'}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {otpVerified ? (
+                  <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                    <CheckCircle2 className="size-4" aria-hidden="true" />
+                    Mobile number verified via SMS OTP
+                  </p>
+                ) : null}
+
+                {otpMessage && !otpVerified ? (
+                  <p className="mt-2 text-xs text-primary">{otpMessage}</p>
+                ) : null}
+                {otpError ? (
+                  <div className="mt-2">
+                    <ErrorText>{otpError}</ErrorText>
+                  </div>
+                ) : null}
+
                 <p className="mt-4 flex items-start gap-2 rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                  <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  No account is created. We ask for the minimum needed to identify your
-                  order at the counter.
+                  <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  {SMS_OTP_ENABLED
+                    ? 'Mobile OTP verification is enabled for secure order tracking.'
+                    : 'Your document is stored privately for this shop only and deleted automatically per the shop retention policy.'}
                 </p>
               </StepCard>
 
               <StepCard
                 step={5}
                 title="Submit Order"
-                description="Send your printing order to the shop."
+                description="Send your printing order directly to the shop."
                 state={stateFor(5)}
               >
                 <Button
                   type="button"
                   className="h-12 w-full gap-2 text-[15px] font-semibold"
-                  disabled={!settings.acceptingOrders}
+                  disabled={!settings.acceptingOrders || submitting}
                   onClick={handleSubmit}
                 >
-                  <Printer className="size-4.5" aria-hidden="true" />
-                  Submit Printing Order
+                  {submitting ? (
+                    <>
+                      <Loader2 className="size-4.5 animate-spin" aria-hidden="true" />
+                      Uploading document &amp; submitting…
+                    </>
+                  ) : (
+                    <>
+                      <Printer className="size-4.5" aria-hidden="true" />
+                      Submit Printing Order
+                    </>
+                  )}
                 </Button>
 
                 <div className="mt-3">
-                  {!settings.acceptingOrders ? (
+                  {submitError ? (
+                    <ErrorText>{submitError}</ErrorText>
+                  ) : !settings.acceptingOrders ? (
                     <ErrorText>Ordering is disabled while the shop is closed.</ErrorText>
-                  ) : attempted && (!document || !breakdown || rangeInvalid) ? (
+                  ) : attempted && (!document || !uploadedFile || !breakdown || rangeInvalid) ? (
                     <ErrorText>
-                      Please upload a document and check your page selection before
+                      Please upload a document file and check your page selection before
                       submitting.
                     </ErrorText>
                   ) : attempted && !step4Done ? (

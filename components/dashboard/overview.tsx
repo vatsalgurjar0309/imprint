@@ -10,6 +10,7 @@ import {
   IndianRupee,
   ListOrdered,
   PackageCheck,
+  RefreshCw,
   Search,
 } from 'lucide-react'
 import { StatCard } from '@/components/dashboard/stat-card'
@@ -46,7 +47,7 @@ function greetingFor(hour: number): string {
 }
 
 export function DashboardOverview() {
-  const { shop, orders, now, acceptOrder } = useStore()
+  const { shop, orders, now, acceptOrder, isRefreshing, refreshOrders } = useStore()
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all')
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
@@ -100,15 +101,39 @@ export function DashboardOverview() {
         title={greetingFor(new Date(now).getHours())}
         description={`${shop.name} · ${dateLabel}`}
         actions={
-          newOrders.length > 0 ? (
-            <Link
-              href="/dashboard/orders"
-              className={cn(buttonVariants(), 'h-9 gap-2 px-3.5')}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isRefreshing}
+              onClick={async () => {
+                const res = await refreshOrders()
+                if (res) {
+                  setFeedback(
+                    res.newCount > 0
+                      ? `Refreshed · ${res.newCount} new order${res.newCount === 1 ? '' : 's'} waiting.`
+                      : 'Orders are up to date.',
+                  )
+                }
+              }}
+              className="h-9 gap-1.5 px-3"
             >
-              <Inbox className="size-4" aria-hidden="true" />
-              Review new orders ({newOrders.length})
-            </Link>
-          ) : undefined
+              <RefreshCw
+                className={cn('size-3.5', isRefreshing && 'animate-spin')}
+                aria-hidden="true"
+              />
+              {isRefreshing ? 'Refreshing…' : 'Refresh orders'}
+            </Button>
+            {newOrders.length > 0 ? (
+              <Link
+                href="/dashboard/orders"
+                className={cn(buttonVariants(), 'h-9 gap-2 px-3.5')}
+              >
+                <Inbox className="size-4" aria-hidden="true" />
+                Review new orders ({newOrders.length})
+              </Link>
+            ) : null}
+          </div>
         }
       />
 

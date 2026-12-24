@@ -1,0 +1,100 @@
+import type { Database } from '@/lib/supabase/database.types'
+import { DEFAULT_PRICING } from '@/lib/pricing'
+import type { Order, OrderStatus, PriceBreakdown, Pricing, ShopSettings } from '@/lib/types'
+
+type OrderRow = Database['public']['Tables']['orders']['Row']
+type PricingRow = Database['public']['Tables']['shop_pricing']['Row']
+type SettingsRow = Database['public']['Tables']['shop_settings']['Row']
+
+export interface OrderDocumentSummary {
+  order_id: string
+  original_filename: string
+  file_size: number
+  page_count: number
+}
+
+export function mapPricingRow(row: PricingRow | null): Pricing {
+  if (!row) return DEFAULT_PRICING
+  return {
+    bwSingle: Number(row.bw_single),
+    bwDouble: Number(row.bw_double),
+    colorSingle: Number(row.color_single),
+    colorDouble: Number(row.color_double),
+    paperA4: Number(row.paper_a4),
+    paperA3: Number(row.paper_a3),
+    paperLegal: Number(row.paper_legal),
+    staplePerCopy: Number(row.staple_per_copy),
+    serviceCharge: Number(row.service_charge),
+  }
+}
+
+export function mapSettingsRow(row: SettingsRow | null): ShopSettings {
+  return {
+    acceptingOrders: row?.accepting_orders ?? true,
+    stapleSupported: row?.staple_supported ?? true,
+    retentionDays: (row?.retention_days ?? 7) as 0 | 1 | 3 | 5 | 7,
+  }
+}
+
+export function mapOrderRows(
+  orderRows: OrderRow[],
+  docRows: OrderDocumentSummary[],
+): Order[] {
+  const docByOrderId = new Map<string, OrderDocumentSummary>()
+  for (const doc of docRows) {
+    if (!docByOrderId.has(doc.order_id)) {
+      docByOrderId.set(doc.order_id, doc)
+    }
+  }
+
+  return orderRows.map((row) => {
+    const firstDoc = docByOrderId.get(row.id)
+    const rawBreakdown = (row.price_breakdown ?? {}) as Partial<PriceBreakdown>
+
+    return {
+      id: row.order_number,
+      shopId: row.shop_id,
+      customerName: row.customer_name,
+      customerPhone: row.customer_phone,
+      document: {
+        name: firstDoc?.original_filename ?? 'Document',
+        sizeKb: firstDoc?.file_size
+          ? Math.max(1, Math.round(firstDoc.file_size / 1024))
+          : 1,
+        pages: firstDoc?.page_count ?? row.total_pages,
+      },
+      preferences: {
+        color: row.printing_type,
+        sides: row.printing_sides,
+        paper: row.paper_size,
+        copies: row.copies,
+        pageSelection: row.page_selection,
+        pageRange: row.page_range,
+        selectedPages: row.selected_pages,
+        collate: row.collate_pages,
+        staple: row.staple,
+      },
+      breakdown: {
+        ratePerSheet: Number(rawBreakdown.ratePerSheet ?? 0),
+        paperRate: Number(rawBreakdown.paperRate ?? 0),
+        sheetsPerCopy: Number(rawBreakdown.sheetsPerCopy ?? row.selected_pages),
+        sheetsTotal: Number(rawBreakdown.sheetsTotal ?? row.selected_pages * row.copies),
+        printCost: Number(rawBreakdown.printCost ?? row.estimated_amount),
+        paperCost: Number(rawBreakdown.paperCost ?? 0),
+        stapleCost: Number(rawBreakdown.stapleCost ?? 0),
+        serviceCharge: Number(rawBreakdown.serviceCharge ?? 0),
+        total: Number(row.final_amount ?? row.estimated_amount),
+      },
+      amount: Number(row.final_amount ?? row.estimated_amount),
+      status: (row.status === 'cancelled' ? 'rejected' : row.status) as OrderStatus,
+      payment: row.payment_status === 'paid' ? 'paid' : 'unpaid',
+      priority: row.priority,
+      machine: row.machine_name,
+      createdAt: new Date(row.created_at).getTime(),
+      acceptedAt: row.accepted_at ? new Date(row.accepted_at).getTime() : undefined,
+      completedAt: row.completed_at ? new Date(row.completed_at).getTime() : undefined,
+      rejectedAt: row.rejected_at ? new Date(row.rejected_at).getTime() : undefined,
+      rejectionReason: row.rejection_reason ?? undefined,
+    }
+  })
+}

@@ -1,15 +1,14 @@
 'use client'
 
-import { useState } from 'react'
-import { Eye, FileText, FileUp, Image as ImageIcon, Trash2, Upload } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Eye, FileText, FileUp, Image as ImageIcon, Loader2, Trash2, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DocumentPreviewDialog } from '@/components/document-preview-dialog'
 import { ErrorText } from '@/components/section'
-import { SAMPLE_UPLOAD } from '@/lib/mock-data'
 import {
   isImageFile,
   isSupportedFile,
-  mockDocumentFromFile,
+  parseDocumentFromFile,
 } from '@/lib/documents'
 import { formatFileSize } from '@/lib/format'
 import type { PrintDocument } from '@/lib/types'
@@ -19,33 +18,54 @@ const MAX_FILE_MB = 50
 
 interface UploadStepProps {
   document: PrintDocument | null
+  file: File | null
   sourceLabel?: string | null
-  onChange: (document: PrintDocument | null) => void
+  onChange: (document: PrintDocument | null, file: File | null) => void
 }
 
-export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps) {
+export function UploadStep({ document, file, sourceLabel, onChange }: UploadStepProps) {
   const [dragging, setDragging] = useState(false)
+  const [parsing, setParsing] = useState(false)
   const [error, setError] = useState('')
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [localUrl, setLocalUrl] = useState<string | null>(null)
 
-  function acceptFile(file: File) {
-    if (!isSupportedFile(file.name)) {
+  useEffect(() => {
+    if (!file) {
+      setLocalUrl(null)
+      return
+    }
+    const objectUrl = URL.createObjectURL(file)
+    setLocalUrl(objectUrl)
+    return () => {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }, [file])
+
+  async function acceptFile(selectedFile: File) {
+    if (!isSupportedFile(selectedFile.name)) {
       setError('This file type is not supported. Please upload a PDF, DOC, DOCX, JPG or PNG.')
       return
     }
-    if (file.size > MAX_FILE_MB * 1024 * 1024) {
+    if (selectedFile.size > MAX_FILE_MB * 1024 * 1024) {
       setError(`This file is larger than ${MAX_FILE_MB} MB. Please upload a smaller file.`)
       return
     }
     setError('')
-    onChange(mockDocumentFromFile(file))
+    setParsing(true)
+    try {
+      const parsed = await parseDocumentFromFile(selectedFile)
+      onChange(parsed, selectedFile)
+    } finally {
+      setParsing(false)
+    }
   }
 
   function handleDrop(event: React.DragEvent<HTMLLabelElement>) {
     event.preventDefault()
     setDragging(false)
-    const file = event.dataTransfer.files?.[0]
-    if (file) acceptFile(file)
+    const dropped = event.dataTransfer.files?.[0]
+    if (dropped) void acceptFile(dropped)
   }
 
   if (document) {
@@ -82,7 +102,7 @@ export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps)
               type="button"
               variant="ghost"
               className="h-9 gap-1.5 px-3 text-destructive hover:bg-danger-soft hover:text-destructive"
-              onClick={() => onChange(null)}
+              onClick={() => onChange(null, null)}
             >
               <Trash2 className="size-4" aria-hidden="true" />
               Remove
@@ -94,6 +114,7 @@ export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps)
           open={previewOpen}
           onOpenChange={setPreviewOpen}
           document={document}
+          localFileUrl={localUrl}
         />
       </div>
     )
@@ -117,10 +138,14 @@ export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps)
         )}
       >
         <span className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-primary">
-          <Upload className="size-5" aria-hidden="true" />
+          {parsing ? (
+            <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Upload className="size-5" aria-hidden="true" />
+          )}
         </span>
         <span className="mt-3 text-sm font-medium text-foreground">
-          Drag and drop your document here
+          {parsing ? 'Reading document pages…' : 'Drag and drop your document here'}
         </span>
         <span className="mt-1 text-xs text-muted-foreground">or</span>
         <span className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground shadow-[0_1px_2px_rgba(31,35,40,0.04)]">
@@ -133,8 +158,8 @@ export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps)
           className="sr-only"
           accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
           onChange={(event) => {
-            const file = event.target.files?.[0]
-            if (file) acceptFile(file)
+            const selected = event.target.files?.[0]
+            if (selected) void acceptFile(selected)
             event.target.value = ''
           }}
         />
@@ -148,20 +173,6 @@ export function UploadStep({ document, sourceLabel, onChange }: UploadStepProps)
           <ErrorText>{error}</ErrorText>
         </div>
       ) : null}
-
-      <p className="mt-3 text-xs text-muted-foreground">
-        Just exploring?{' '}
-        <button
-          type="button"
-          className="font-medium text-primary underline underline-offset-2 hover:text-primary/80"
-          onClick={() => {
-            setError('')
-            onChange(SAMPLE_UPLOAD)
-          }}
-        >
-          Use a sample document
-        </button>
-      </p>
     </div>
   )
 }

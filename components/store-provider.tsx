@@ -19,6 +19,8 @@ import {
   SEED_VAULT,
   SHOP,
 } from '@/lib/mock-data'
+import { createSupabaseBrowserClient } from '@/lib/supabase/client'
+import { isSupabaseConfigured } from '@/lib/supabase/env'
 import type {
   CustomerProfile,
   NewOrderInput,
@@ -41,6 +43,10 @@ interface StoreValue {
   settings: ShopSettings
   customer: CustomerProfile
   vault: VaultDocument[]
+  ownerMode: boolean
+  isRefreshing: boolean
+  lastRefreshedAt: number | null
+  refreshOrders: () => Promise<{ newCount: number; totalOrders: number } | null>
   placeOrder: (input: NewOrderInput) => Order
   acceptOrder: (id: string, machine?: string) => void
   rejectOrder: (id: string, reason: string) => void
@@ -90,9 +96,11 @@ export interface InitialTenantData {
 export function StoreProvider({
   children,
   initialTenant,
+  ownerMode = false,
 }: {
   children: ReactNode
   initialTenant?: InitialTenantData
+  ownerMode?: boolean
 }) {
   const [orders, setOrders] = useState<Order[]>(() =>
     initialTenant ? initialTenant.orders : buildSeedOrders(),
@@ -105,6 +113,10 @@ export function StoreProvider({
   const [customer, setCustomer] = useState<CustomerProfile>(DEMO_CUSTOMER)
   const [vault, setVault] = useState<VaultDocument[]>(SEED_VAULT)
   const [now, setNow] = useState(() => Date.now())
+  const [isRefreshing, setIsRefreshing] = useState(false)
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(() =>
+    ownerMode ? Date.now() : null,
+  )
 
   // Keep time-based labels (e.g. "12 min ago") fresh without re-fetching anything.
   const tickRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -115,12 +127,80 @@ export function StoreProvider({
     }
   }, [])
 
-  // The latest values are mirrored in refs so callbacks can build orders and
-  // allocate IDs synchronously without waiting for the next render.
   const ordersRef = useRef(orders)
   ordersRef.current = orders
   const pricingRef = useRef(pricing)
   pricingRef.current = pricing
+  const shopRef = useRef(shop)
+  shopRef.current = shop
+
+  const refreshOrders = useCallback(async () => {
+    if (!ownerMode) return null
+    setIsRefreshing(true)
+    try {
+      const res = await fetch('/api/owner/dashboard-data', { cache: 'no-store' })
+      if (!res.ok) return null
+      const data = (await res.json()) as {
+        shop: Shop
+        pricing: Pricing
+        settings: ShopSettings
+        orders: Order[]
+      }
+      setShop(data.shop)
+      setPricing(data.pricing)
+      setSettings(data.settings)
+      setOrders(data.orders)
+      ordersRef.current = data.orders
+      setLastRefreshedAt(Date.now())
+      setNow(Date.now())
+      return {
+        newCount: data.orders.filter((o) => o.status === 'new').length,
+        totalOrders: data.orders.length,
+      }
+    } catch {
+      return null
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [ownerMode])
+
+  // Subscribe to Supabase Realtime for instant new-order updates in ownerMode
+  useEffect(() => {
+    if (!ownerMode || !isSupabaseConfigured() || !shop.id) return
+
+    const supabase = createSupabaseBrowserClient()
+    const channel = supabase
+      .channel(`owner-orders-${shop.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'orders',
+          filter: `shop_id=eq.${shop.id}`,
+        },
+        () => {
+          void refreshOrders()
+        },
+      )
+      .subscribe()
+
+    return () => {
+      void supabase.removeChannel(channel)
+    }
+  }, [ownerMode, shop.id, refreshOrders])
+
+  const persistOrderAction = useCallback(
+    (orderId: string, payload: Record<string, unknown>) => {
+      if (!ownerMode) return
+      void fetch(`/api/owner/orders/${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch((err) => console.error('Order sync error:', err))
+    },
+    [ownerMode],
+  )
 
   const placeOrder = useCallback((input: NewOrderInput): Order => {
     const breakdown = calculatePrice(
@@ -138,7 +218,7 @@ export function StoreProvider({
 
     const created: Order = {
       id: nextOrderId(ordersRef.current),
-      shopId: SHOP.id,
+      shopId: shopRef.current.id,
       customerName: input.customerName.trim(),
       customerPhone: input.customerPhone,
       document: input.document,
@@ -162,83 +242,151 @@ export function StoreProvider({
     return created
   }, [])
 
-  const acceptOrder = useCallback((id: string, machine?: string) => {
-    setOrders((current) =>
-      current.map((order) =>
-        order.id === id && order.status === 'new'
-          ? {
-              ...order,
-              status: 'accepted',
-              acceptedAt: Date.now(),
-              machine: machine ?? pickMachine(current),
-            }
-          : order,
-      ),
-    )
-  }, [])
+  const acceptOrder = useCallback(
+    (id: string, machine?: string) => {
+      const assignedMachine = machine ?? pickMachine(ordersRef.current)
+      setOrders((current) =>
+        current.map((order) =>
+          order.id === id && order.status === 'new'
+            ? {
+                ...order,
+                status: 'accepted',
+                acceptedAt: Date.now(),
+                machine: assignedMachine,
+              }
+            : order,
+        ),
+      )
+      persistOrderAction(id, { action: 'accept', machine: assignedMachine })
+    },
+    [persistOrderAction],
+  )
 
-  const rejectOrder = useCallback((id: string, reason: string) => {
-    setOrders((current) =>
-      current.map((order) =>
-        order.id === id && order.status === 'new'
-          ? {
-              ...order,
-              status: 'rejected',
-              rejectedAt: Date.now(),
-              rejectionReason: reason || 'Rejected by shop',
-              machine: null,
-            }
-          : order,
-      ),
-    )
-  }, [])
+  const rejectOrder = useCallback(
+    (id: string, reason: string) => {
+      const cleanReason = reason || 'Rejected by shop'
+      setOrders((current) =>
+        current.map((order) =>
+          order.id === id && order.status === 'new'
+            ? {
+                ...order,
+                status: 'rejected',
+                rejectedAt: Date.now(),
+                rejectionReason: cleanReason,
+                machine: null,
+              }
+            : order,
+        ),
+      )
+      persistOrderAction(id, { action: 'reject', reason: cleanReason })
+    },
+    [persistOrderAction],
+  )
 
-  const updateStatus = useCallback((id: string, status: ProgressStatus) => {
-    setOrders((current) =>
-      current.map((order) => {
-        if (order.id !== id) return order
-        return {
-          ...order,
-          status,
-          machine: order.machine ?? pickMachine(current),
-          acceptedAt: order.acceptedAt ?? Date.now(),
-          completedAt: status === 'completed' ? Date.now() : order.completedAt,
-        }
-      }),
-    )
-  }, [])
+  const updateStatus = useCallback(
+    (id: string, status: ProgressStatus) => {
+      setOrders((current) =>
+        current.map((order) => {
+          if (order.id !== id) return order
+          return {
+            ...order,
+            status,
+            machine: order.machine ?? pickMachine(current),
+            acceptedAt: order.acceptedAt ?? Date.now(),
+            completedAt: status === 'completed' ? Date.now() : order.completedAt,
+          }
+        }),
+      )
+      persistOrderAction(id, { action: 'status', status })
+    },
+    [persistOrderAction],
+  )
 
-  const setMachine = useCallback((id: string, machine: string) => {
-    setOrders((current) =>
-      current.map((order) => (order.id === id ? { ...order, machine } : order)),
-    )
-  }, [])
+  const setMachine = useCallback(
+    (id: string, machine: string) => {
+      setOrders((current) =>
+        current.map((order) => (order.id === id ? { ...order, machine } : order)),
+      )
+      persistOrderAction(id, { action: 'machine', machine })
+    },
+    [persistOrderAction],
+  )
 
-  const togglePriority = useCallback((id: string) => {
-    setOrders((current) =>
-      current.map((order) =>
-        order.id === id
-          ? { ...order, priority: order.priority === 'urgent' ? 'normal' : 'urgent' }
-          : order,
-      ),
-    )
-  }, [])
+  const togglePriority = useCallback(
+    (id: string) => {
+      setOrders((current) =>
+        current.map((order) =>
+          order.id === id
+            ? { ...order, priority: order.priority === 'urgent' ? 'normal' : 'urgent' }
+            : order,
+        ),
+      )
+      persistOrderAction(id, { action: 'toggle_priority' })
+    },
+    [persistOrderAction],
+  )
 
-  const setPayment = useCallback((id: string, payment: PaymentStatus) => {
-    setOrders((current) =>
-      current.map((order) => (order.id === id ? { ...order, payment } : order)),
-    )
-  }, [])
+  const setPayment = useCallback(
+    (id: string, payment: PaymentStatus) => {
+      setOrders((current) =>
+        current.map((order) => (order.id === id ? { ...order, payment } : order)),
+      )
+      persistOrderAction(id, { action: 'payment', payment })
+    },
+    [persistOrderAction],
+  )
 
-  const updatePricing = useCallback((next: Pricing) => setPricing(next), [])
+  const updatePricing = useCallback(
+    (next: Pricing) => {
+      setPricing(next)
+      if (ownerMode) {
+        void fetch('/api/owner/pricing', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next),
+        }).catch((err) => console.error('Pricing sync error:', err))
+      }
+    },
+    [ownerMode],
+  )
+
   const updateSettings = useCallback(
-    (patch: Partial<ShopSettings>) => setSettings((current) => ({ ...current, ...patch })),
-    [],
+    (patch: Partial<ShopSettings>) => {
+      setSettings((current) => ({ ...current, ...patch }))
+      if (ownerMode) {
+        void fetch('/api/owner/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        }).catch((err) => console.error('Settings sync error:', err))
+      }
+    },
+    [ownerMode],
   )
+
   const updateShop = useCallback(
-    (patch: Partial<Shop>) => setShop((current) => ({ ...current, ...patch })),
-    [],
+    (patch: Partial<Shop>) => {
+      setShop((current) => {
+        const merged = { ...current, ...patch }
+        if (ownerMode) {
+          void fetch('/api/owner/settings', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              section: 'profile',
+              name: merged.name,
+              phone: merged.phone,
+              address: merged.address,
+              hours: merged.hours,
+            }),
+          }).catch((err) => console.error('Shop profile sync error:', err))
+        }
+        return merged
+      })
+    },
+    [ownerMode],
   )
+
   const updateCustomer = useCallback((next: CustomerProfile) => setCustomer(next), [])
 
   const addVaultDocument = useCallback(
@@ -273,6 +421,10 @@ export function StoreProvider({
       settings,
       customer,
       vault,
+      ownerMode,
+      isRefreshing,
+      lastRefreshedAt,
+      refreshOrders,
       placeOrder,
       acceptOrder,
       rejectOrder,
@@ -296,6 +448,10 @@ export function StoreProvider({
       settings,
       customer,
       vault,
+      ownerMode,
+      isRefreshing,
+      lastRefreshedAt,
+      refreshOrders,
       placeOrder,
       acceptOrder,
       rejectOrder,
