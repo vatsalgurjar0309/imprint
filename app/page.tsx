@@ -339,10 +339,10 @@ export default function LandingPage() {
                   <ArrowRight className="size-4" aria-hidden="true" />
                 </Link>
                 <Link
-                  href="/shop/sharma-digital-press"
+                  href="/login"
                   className={cn(buttonVariants({ variant: 'outline' }), 'h-10 px-4')}
                 >
-                  View customer ordering page
+                  Track or manage orders
                 </Link>
               </div>
             </div>
@@ -579,15 +579,12 @@ export default function LandingPage() {
             </div>
             <div>
               <p className="text-xs font-semibold tracking-wider text-muted-foreground uppercase">
-                Try the prototype
+                Portals
               </p>
               <ul className="mt-3 flex flex-col gap-2 text-sm">
                 <li>
-                  <Link
-                    href="/shop/sharma-digital-press"
-                    className="text-foreground hover:text-primary"
-                  >
-                    Customer ordering page
+                  <Link href="/login" className="text-foreground hover:text-primary">
+                    Shop &amp; Admin Login
                   </Link>
                 </li>
                 <li>
@@ -596,8 +593,8 @@ export default function LandingPage() {
                   </Link>
                 </li>
                 <li>
-                  <Link href="/dashboard" className="text-foreground hover:text-primary">
-                    Shopkeeper dashboard
+                  <Link href="/account" className="text-foreground hover:text-primary">
+                    Customer Account &amp; Vault
                   </Link>
                 </li>
               </ul>
@@ -605,7 +602,7 @@ export default function LandingPage() {
           </div>
           <div className="mt-10 flex flex-col justify-between gap-2 border-t border-border pt-6 text-xs text-muted-foreground sm:flex-row">
             <p>© 2026 imprint</p>
-            <p>Frontend prototype · Demo data only</p>
+            <p>QR-based printing order management</p>
           </div>
         </div>
       </footer>

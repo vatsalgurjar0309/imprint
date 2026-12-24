@@ -5,7 +5,11 @@ import { Ban } from 'lucide-react'
 import { CustomerOrder } from '@/components/customer/customer-order'
 import { Logo } from '@/components/logo'
 import { StoreProvider } from '@/components/store-provider'
+import { getCustomerSession } from '@/lib/auth/customer-session'
+import { mapOrderRows } from '@/lib/shops/mappers'
 import { getPublicShopBySlug } from '@/lib/shops/public'
+import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import type { Order, VaultDocument } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
 
@@ -93,9 +97,66 @@ export default async function ShopOrderingPage({
     )
   }
 
+  const session = await getCustomerSession()
+  let initialShopOrders: Order[] = []
+  let prefilledVaultDoc: VaultDocument | null = null
+
+  if (session) {
+    const admin = createSupabaseAdminClient()
+    const { data: orderRows } = await admin
+      .from('orders')
+      .select('*')
+      .eq('customer_id', session.customerId)
+      .eq('shop_id', result.tenant.shop.id)
+      .order('created_at', { ascending: false })
+      .limit(25)
+
+    const orderIds = (orderRows ?? []).map((o) => o.id)
+    const { data: docRows } =
+      orderIds.length > 0
+        ? await admin
+            .from('order_documents')
+            .select('order_id, original_filename, file_size, page_count')
+            .in('order_id', orderIds)
+        : { data: [] }
+
+    initialShopOrders = mapOrderRows(orderRows ?? [], docRows ?? [])
+
+    if (typeof doc === 'string' && doc.trim()) {
+      const { data: vDoc } = await admin
+        .from('customer_documents')
+        .select('id, original_filename, file_size, page_count, created_at')
+        .eq('id', doc.trim())
+        .eq('customer_id', session.customerId)
+        .maybeSingle()
+      if (vDoc) {
+        prefilledVaultDoc = {
+          id: vDoc.id,
+          name: vDoc.original_filename,
+          sizeKb: Math.max(1, Math.round(vDoc.file_size / 1024)),
+          pages: vDoc.page_count,
+          addedAt: new Date(vDoc.created_at).getTime(),
+        }
+      }
+    }
+  }
+
   return (
     <StoreProvider initialTenant={result.tenant}>
-      <CustomerOrder prefillDocId={typeof doc === 'string' ? doc : undefined} />
+      <CustomerOrder
+        initialCustomer={
+          session
+            ? {
+                id: session.customerId,
+                name: session.name,
+                phone: session.phone,
+                phoneVerified: session.phoneVerified,
+              }
+            : null
+        }
+        initialShopOrders={initialShopOrders}
+        prefillVaultDoc={prefilledVaultDoc}
+      />
     </StoreProvider>
   )
 }

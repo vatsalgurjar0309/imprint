@@ -28,10 +28,10 @@ export default function NotFound() {
               Back to home
             </Link>
             <Link
-              href="/shop/sharma-digital-press"
+              href="/track"
               className={cn(buttonVariants({ variant: 'outline' }), 'h-10 px-4')}
             >
-              Open demo shop page
+              Track an order
             </Link>
           </div>
         </div>

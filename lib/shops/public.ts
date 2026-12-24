@@ -42,7 +42,7 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
     .eq('status', 'active')
     .maybeSingle()
 
-  if (!activeShop) {
+    if (!activeShop) {
     // Distinguish suspended shop from missing shop without exposing private data
     try {
       const admin = createSupabaseAdminClient()
@@ -57,20 +57,6 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
       }
     } catch {
       // Ignore if admin env is absent
-    }
-
-    if (cleanSlug === SHOP.slug) {
-      return {
-        kind: 'found',
-        tenant: {
-          shop: SHOP,
-          pricing: DEFAULT_PRICING,
-          settings: DEFAULT_SETTINGS,
-          orders: [],
-        },
-        description: null,
-        logoUrl: null,
-      }
     }
 
     return { kind: 'not_found' }

@@ -406,7 +406,7 @@ export interface Database {
         Row: {
           id: string
           customer_id: string
-          user_id: string
+          user_id: string | null
           storage_path: string
           original_filename: string
           file_size: number
@@ -418,7 +418,7 @@ export interface Database {
         Insert: {
           id?: string
           customer_id: string
-          user_id: string
+          user_id?: string | null
           storage_path: string
           original_filename: string
           file_size: number

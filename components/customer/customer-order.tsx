@@ -3,13 +3,19 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import {
+  ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  FileText,
   Info,
   Loader2,
+  LogOut,
   MapPin,
   Printer,
+  RefreshCw,
   Search,
   ShieldCheck,
   Store,
@@ -21,11 +27,19 @@ import { OrderSummary } from '@/components/customer/order-summary'
 import { PreferencesStep } from '@/components/customer/preferences-step'
 import { StepCard, type StepState } from '@/components/customer/step-card'
 import { UploadStep } from '@/components/customer/upload-step'
+import { OrderTimeline } from '@/components/order-timeline'
+import { ErrorText, Panel, PanelHeader } from '@/components/section'
+import { StatusBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { ErrorText } from '@/components/section'
-import { isValidPhone, normalizePhone } from '@/lib/format'
+import {
+  formatCurrency,
+  formatDateTime,
+  formatPhone,
+  isValidPhone,
+  normalizePhone,
+} from '@/lib/format'
 import { calculatePrice, parsePageRange } from '@/lib/pricing'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
 import type {
@@ -33,6 +47,7 @@ import type {
   PreferenceDraft,
   PrintDocument,
   PrintPreferences,
+  VaultDocument,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -49,41 +64,66 @@ const DEFAULT_DRAFT: PreferenceDraft = {
 
 const SMS_OTP_ENABLED = process.env.NEXT_PUBLIC_SMS_OTP_ENABLED === 'true'
 
-export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
-  const { shop, pricing, settings, vault } = useStore()
+export interface SignedInCustomer {
+  id: string
+  name: string
+  phone: string
+  phoneVerified: boolean
+}
 
-  const prefilledVaultDoc = prefillDocId
-    ? vault.find((item) => item.id === prefillDocId)
-    : undefined
+export function CustomerOrder({
+  initialCustomer = null,
+  initialShopOrders = [],
+  prefillVaultDoc = null,
+}: {
+  initialCustomer?: SignedInCustomer | null
+  initialShopOrders?: Order[]
+  prefillVaultDoc?: VaultDocument | null
+}) {
+  const { shop, pricing, settings } = useStore()
 
+  // Customer sign-in state
+  const [customer, setCustomer] = useState<SignedInCustomer | null>(initialCustomer)
+  const [shopOrders, setShopOrders] = useState<Order[]>(initialShopOrders)
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(
+    initialShopOrders.find((o) => o.status !== 'completed' && o.status !== 'rejected')
+      ?.id ?? null,
+  )
+  const [refreshingOrders, setRefreshingOrders] = useState(false)
+
+  // Sign-in form state
+  const [loginName, setLoginName] = useState(initialCustomer?.name ?? '')
+  const [loginPhone, setLoginPhone] = useState(initialCustomer?.phone ?? '')
+  const [authAttempted, setAuthAttempted] = useState(false)
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authError, setAuthError] = useState('')
+
+  // Real Supabase Phone OTP state (when NEXT_PUBLIC_SMS_OTP_ENABLED=true)
+  const [otpSent, setOtpSent] = useState(false)
+  const [otpCode, setOtpCode] = useState('')
+  const [otpVerified, setOtpVerified] = useState(Boolean(initialCustomer?.phoneVerified))
+  const [otpMessage, setOtpMessage] = useState('')
+
+  // Order document & preferences state
+  const [vaultDocId, setVaultDocId] = useState<string | null>(prefillVaultDoc?.id ?? null)
   const [document, setDocument] = useState<PrintDocument | null>(() =>
-    prefilledVaultDoc
+    prefillVaultDoc
       ? {
-          name: prefilledVaultDoc.name,
-          sizeKb: prefilledVaultDoc.sizeKb,
-          pages: prefilledVaultDoc.pages,
+          name: prefillVaultDoc.name,
+          sizeKb: prefillVaultDoc.sizeKb,
+          pages: prefillVaultDoc.pages,
         }
       : null,
   )
   const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const [sourceLabel, setSourceLabel] = useState<string | null>(
-    prefilledVaultDoc ? 'Loaded from your Document Vault' : null,
+    prefillVaultDoc ? 'Loaded from your Document Vault' : null,
   )
   const [draft, setDraft] = useState<PreferenceDraft>(DEFAULT_DRAFT)
-  const [name, setName] = useState('')
-  const [phone, setPhone] = useState('')
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null)
-
-  // Real Supabase Phone OTP state (active when SMS_OTP_ENABLED is true)
-  const [otpSent, setOtpSent] = useState(false)
-  const [otpCode, setOtpCode] = useState('')
-  const [otpVerified, setOtpVerified] = useState(false)
-  const [otpBusy, setOtpBusy] = useState(false)
-  const [otpMessage, setOtpMessage] = useState('')
-  const [otpError, setOtpError] = useState('')
 
   const selectedPages = document
     ? draft.pageSelection === 'all'
@@ -116,15 +156,9 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
 
   const rangeInvalid =
     !!document && draft.pageSelection === 'custom' && selectedPages === 0
-  const nameError = attempted && name.trim().length < 2
-  const phoneError = attempted && !isValidPhone(phone)
+  const hasDocReady = !!document && (!!uploadedFile || !!vaultDocId)
 
-  const step1Done = !!document && !!uploadedFile
-  const step4Done =
-    name.trim().length >= 2 &&
-    isValidPhone(phone) &&
-    (!SMS_OTP_ENABLED || otpVerified)
-  const currentStep = !step1Done ? 1 : !step4Done ? 4 : 5
+  const currentStep = !hasDocReady ? 1 : rangeInvalid ? 2 : 4
 
   function stateFor(step: number): StepState {
     if (step < currentStep) return 'complete'
@@ -139,6 +173,7 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
   function handleDocumentChange(next: PrintDocument | null, file: File | null) {
     setDocument(next)
     setUploadedFile(file)
+    setVaultDocId(null)
     setSourceLabel(null)
     setSubmitError('')
     setDraft((current) => ({
@@ -151,41 +186,41 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
   }
 
   async function handleSendOtp() {
-    setOtpError('')
+    setAuthError('')
     setOtpMessage('')
-    const digits = normalizePhone(phone)
+    const digits = normalizePhone(loginPhone)
     if (digits.length !== 10) {
-      setOtpError('Enter a valid 10-digit mobile number first.')
+      setAuthError('Enter a valid 10-digit mobile number first.')
       return
     }
-    setOtpBusy(true)
+    setAuthBusy(true)
     try {
       const supabase = createSupabaseBrowserClient()
       const { error } = await supabase.auth.signInWithOtp({
         phone: `+91${digits}`,
       })
       if (error) {
-        setOtpError(error.message)
+        setAuthError(error.message)
       } else {
         setOtpSent(true)
-        setOtpMessage('OTP sent via SMS to +91 ' + digits)
+        setOtpMessage(`OTP sent via SMS to +91 ${digits}`)
       }
     } catch {
-      setOtpError('Unable to send OTP right now.')
+      setAuthError('Unable to send OTP right now.')
     } finally {
-      setOtpBusy(false)
+      setAuthBusy(false)
     }
   }
 
   async function handleVerifyOtp() {
-    setOtpError('')
+    setAuthError('')
     setOtpMessage('')
-    const digits = normalizePhone(phone)
+    const digits = normalizePhone(loginPhone)
     if (digits.length !== 10 || otpCode.trim().length < 4) {
-      setOtpError('Enter the OTP sent to your phone.')
+      setAuthError('Enter the OTP sent to your phone.')
       return
     }
-    setOtpBusy(true)
+    setAuthBusy(true)
     try {
       const supabase = createSupabaseBrowserClient()
       const { error } = await supabase.auth.verifyOtp({
@@ -194,15 +229,93 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
         type: 'sms',
       })
       if (error) {
-        setOtpError(error.message)
+        setAuthError(error.message)
       } else {
         setOtpVerified(true)
         setOtpMessage('Mobile number verified.')
       }
     } catch {
-      setOtpError('OTP verification failed. Try again.')
+      setAuthError('OTP verification failed. Try again.')
     } finally {
-      setOtpBusy(false)
+      setAuthBusy(false)
+    }
+  }
+
+  async function handleCustomerSignIn(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setAuthAttempted(true)
+    setAuthError('')
+
+    const cleanName = loginName.trim()
+    const cleanPhone = normalizePhone(loginPhone)
+    if (cleanName.length < 2 || !isValidPhone(cleanPhone)) {
+      return
+    }
+    if (SMS_OTP_ENABLED && !otpVerified) {
+      setAuthError('Please verify your mobile number via SMS OTP before continuing.')
+      return
+    }
+
+    setAuthBusy(true)
+    try {
+      const res = await fetch('/api/customer/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: cleanName,
+          phone: cleanPhone,
+          shopId: shop.id,
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setAuthError(json.error || 'Could not sign in.')
+        return
+      }
+      setCustomer(json.customer)
+      const fetchedOrders = (json.orders ?? []) as Order[]
+      setShopOrders(fetchedOrders)
+      setExpandedOrderId(
+        fetchedOrders.find((o) => o.status !== 'completed' && o.status !== 'rejected')
+          ?.id ?? null,
+      )
+    } catch {
+      setAuthError('Network error while signing in. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  async function handleCustomerLogout() {
+    await fetch('/api/customer/logout', { method: 'POST' })
+    setCustomer(null)
+    setShopOrders([])
+    setSubmittedOrder(null)
+    setLoginName('')
+    setLoginPhone('')
+    setOtpSent(false)
+    setOtpCode('')
+    setOtpVerified(false)
+    setAuthAttempted(false)
+    setAuthError('')
+    setOtpMessage('')
+  }
+
+  async function handleRefreshShopOrders() {
+    setRefreshingOrders(true)
+    try {
+      const res = await fetch(
+        `/api/customer/session?shopId=${encodeURIComponent(shop.id)}`,
+        { cache: 'no-store' },
+      )
+      if (res.ok) {
+        const json = await res.json()
+        if (json.authenticated) {
+          setShopOrders(json.orders ?? [])
+        }
+      }
+    } finally {
+      setRefreshingOrders(false)
     }
   }
 
@@ -210,23 +323,22 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
     setAttempted(true)
     setSubmitError('')
 
-    if (!document || !uploadedFile || !breakdown || rangeInvalid || !settings.acceptingOrders) {
-      return
-    }
-    if (name.trim().length < 2 || !isValidPhone(phone)) return
-    if (SMS_OTP_ENABLED && !otpVerified) {
-      setSubmitError('Please verify your mobile number via OTP before submitting.')
+    if (!customer || !document || !hasDocReady || !breakdown || rangeInvalid || !settings.acceptingOrders) {
       return
     }
 
     setSubmitting(true)
     try {
       const formData = new FormData()
-      formData.append('file', uploadedFile)
+      if (uploadedFile) {
+        formData.append('file', uploadedFile)
+      } else if (vaultDocId) {
+        formData.append('vaultDocumentId', vaultDocId)
+      }
       formData.append('shopId', shop.id)
       formData.append('shopSlug', shop.slug)
-      formData.append('customerName', name.trim())
-      formData.append('customerPhone', normalizePhone(phone))
+      formData.append('customerName', customer.name)
+      formData.append('customerPhone', customer.phone)
       formData.append('pageCount', String(document.pages))
       formData.append('preferences', JSON.stringify(preferences))
 
@@ -240,7 +352,10 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
         return
       }
 
-      setSubmittedOrder(json.order as Order)
+      const created = json.order as Order
+      setSubmittedOrder(created)
+      setShopOrders((prev) => [created, ...prev])
+      setExpandedOrderId(created.id)
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch {
       setSubmitError('Network error while uploading your document. Please try again.')
@@ -253,12 +368,16 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
     setSubmittedOrder(null)
     setDocument(null)
     setUploadedFile(null)
+    setVaultDocId(null)
     setSourceLabel(null)
     setDraft(DEFAULT_DRAFT)
     setAttempted(false)
     setSubmitError('')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
+
+  const nameError = authAttempted && loginName.trim().length < 2
+  const phoneError = authAttempted && !isValidPhone(loginPhone)
 
   return (
     <div className="min-h-screen bg-background">
@@ -276,7 +395,7 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
               <span className="sm:hidden">Track</span>
             </Link>
             <Link
-              href="/account"
+              href={`/account?shop=${shop.slug}`}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground sm:text-sm"
             >
               <User className="size-3.5" aria-hidden="true" />
@@ -322,297 +441,402 @@ export function CustomerOrder({ prefillDocId }: { prefillDocId?: string }) {
               </p>
             </div>
           </div>
-        </div>
 
-        {submittedOrder ? (
-          <OrderConfirmation order={submittedOrder} onNewOrder={handleNewOrder} />
-        ) : (
-          <>
-            <div className="mb-5 text-center sm:text-left">
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">
-                Place Your Printing Order
-              </h1>
-              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                Upload your document, choose how you want it printed, and submit.
-              </p>
-            </div>
-
-            <ol
-              aria-label="Order steps"
-              className="mb-5 grid grid-cols-5 gap-1.5 rounded-xl border border-border bg-card p-3 shadow-[0_1px_2px_rgba(20,28,43,0.04)]"
-            >
-              {[
-                { num: 1, label: 'Upload' },
-                { num: 2, label: 'Options' },
-                { num: 3, label: 'Summary' },
-                { num: 4, label: 'Details' },
-                { num: 5, label: 'Submit' },
-              ].map((s) => {
-                const st = stateFor(s.num)
-                return (
-                  <li key={s.num} className="flex flex-col items-center gap-1.5 text-center">
-                    <span
-                      className={cn(
-                        'flex size-6 items-center justify-center rounded-full text-xs font-semibold',
-                        st === 'complete' && 'bg-success text-success-foreground',
-                        st === 'current' && 'bg-primary text-primary-foreground',
-                        st === 'upcoming' && 'bg-muted text-muted-foreground',
-                      )}
-                    >
-                      {st === 'complete' ? <Check className="size-3.5" /> : s.num}
-                    </span>
-                    <span
-                      className={cn(
-                        'text-[11px] font-medium',
-                        st === 'upcoming' ? 'text-muted-foreground' : 'text-foreground',
-                      )}
-                    >
-                      {s.label}
-                    </span>
-                  </li>
-                )
-              })}
-            </ol>
-
-            {!settings.acceptingOrders ? (
-              <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-sm text-warning">
-                <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                <p className="leading-relaxed">
-                  This shop is not accepting new orders right now.
+          {customer ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2 sm:justify-end">
+              <div className="min-w-0 text-left sm:text-right">
+                <p className="truncate text-xs font-semibold text-foreground">
+                  {customer.name}
+                </p>
+                <p className="tabular text-[11px] text-muted-foreground">
+                  +91 {formatPhone(customer.phone)}
                 </p>
               </div>
-            ) : null}
-
-            <div className="flex flex-col gap-4 sm:gap-5">
-              <StepCard
-                step={1}
-                title="Upload Documents"
-                description="Add the document you want to print."
-                state={stateFor(1)}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleCustomerLogout}
+                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-destructive"
               >
-                <UploadStep
-                  document={document}
-                  file={uploadedFile}
-                  sourceLabel={sourceLabel}
-                  onChange={handleDocumentChange}
-                />
-              </StepCard>
+                <LogOut className="size-3.5" aria-hidden="true" />
+                Switch
+              </Button>
+            </div>
+          ) : null}
+        </div>
 
-              <StepCard
-                step={2}
-                title="Printing Preferences"
-                description="Tell us how you want it printed. Prices update as you choose."
-                state={stateFor(2)}
-              >
-                <PreferencesStep
-                  preferences={draft}
-                  onChange={patchDraft}
-                  document={document}
-                  pricing={pricing}
-                  settings={settings}
-                />
-              </StepCard>
-
-              <StepCard
-                step={3}
-                title="Order Summary"
-                description="Check the details and your estimated price."
-                state={stateFor(3)}
-              >
-                <OrderSummary
-                  document={document}
-                  preferences={preferences}
-                  breakdown={breakdown}
-                  pricing={pricing}
-                />
-              </StepCard>
-
-              <StepCard
-                step={4}
-                title="Customer Details"
-                description="We only need your name and mobile number."
-                state={stateFor(4)}
-              >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1.5">
-                    <label
-                      htmlFor="customer-name"
-                      className="text-sm font-medium text-foreground"
-                    >
-                      Your name
-                    </label>
-                    <Input
-                      id="customer-name"
-                      value={name}
-                      onChange={(event) => setName(event.target.value)}
-                      placeholder="e.g. Aarav Mehta"
-                      autoComplete="name"
-                      aria-invalid={nameError}
-                      aria-describedby={nameError ? 'customer-name-error' : undefined}
-                      className="h-10 bg-card"
-                    />
-                    {nameError ? (
-                      <div id="customer-name-error">
-                        <ErrorText>Please enter your name.</ErrorText>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <label
-                      htmlFor="customer-phone"
-                      className="text-sm font-medium text-foreground"
-                    >
-                      Mobile number
-                    </label>
-                    <div className="flex gap-2">
-                      <Input
-                        id="customer-phone"
-                        type="tel"
-                        inputMode="numeric"
-                        autoComplete="tel"
-                        value={phone}
-                        disabled={otpVerified}
-                        onChange={(event) => {
-                          setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))
-                          setOtpSent(false)
-                          setOtpVerified(false)
-                        }}
-                        placeholder="10-digit mobile number"
-                        aria-invalid={phoneError}
-                        aria-describedby={
-                          phoneError ? 'customer-phone-error' : 'customer-phone-help'
-                        }
-                        className="h-10 bg-card"
-                      />
-                      {SMS_OTP_ENABLED && !otpVerified ? (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={otpBusy || normalizePhone(phone).length !== 10}
-                          onClick={handleSendOtp}
-                          className="h-10 shrink-0 px-3"
-                        >
-                          {otpBusy ? 'Sending…' : otpSent ? 'Resend' : 'Send OTP'}
-                        </Button>
-                      ) : null}
-                    </div>
-                    {phoneError ? (
-                      <div id="customer-phone-error">
-                        <ErrorText>Enter a valid 10-digit mobile number.</ErrorText>
-                      </div>
-                    ) : (
-                      <p
-                        id="customer-phone-help"
-                        className="text-xs leading-relaxed text-muted-foreground"
-                      >
-                        Used to hand over your prints and to track your order.
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {SMS_OTP_ENABLED && otpSent && !otpVerified ? (
-                  <div className="mt-4 flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
-                    <Input
-                      value={otpCode}
-                      inputMode="numeric"
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="Enter 6-digit SMS OTP"
-                      className="h-9 max-w-[200px] bg-card font-mono"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={otpBusy || otpCode.length < 4}
-                      onClick={handleVerifyOtp}
-                      className="h-9 px-4"
-                    >
-                      {otpBusy ? 'Verifying…' : 'Verify OTP'}
-                    </Button>
-                  </div>
-                ) : null}
-
-                {otpVerified ? (
-                  <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-success">
-                    <CheckCircle2 className="size-4" aria-hidden="true" />
-                    Mobile number verified via SMS OTP
-                  </p>
-                ) : null}
-
-                {otpMessage && !otpVerified ? (
-                  <p className="mt-2 text-xs text-primary">{otpMessage}</p>
-                ) : null}
-                {otpError ? (
-                  <div className="mt-2">
-                    <ErrorText>{otpError}</ErrorText>
-                  </div>
-                ) : null}
-
-                <p className="mt-4 flex items-start gap-2 rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
-                  <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  {SMS_OTP_ENABLED
-                    ? 'Mobile OTP verification is enabled for secure order tracking.'
-                    : 'Your document is stored privately for this shop only and deleted automatically per the shop retention policy.'}
+        {/* Gate: Customer enters Name + Mobile Number FIRST */}
+        {!customer ? (
+          <Panel className="p-5 sm:p-6">
+            <div className="flex items-start gap-3">
+              <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-info-soft text-primary">
+                <User className="size-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+                  Enter your details to continue
+                </h1>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  Sign in with your name and mobile number to place a printing order or
+                  view your previous orders at {shop.name}.
                 </p>
-              </StepCard>
-
-              <StepCard
-                step={5}
-                title="Submit Order"
-                description="Send your printing order directly to the shop."
-                state={stateFor(5)}
-              >
-                <Button
-                  type="button"
-                  className="h-12 w-full gap-2 text-[15px] font-semibold"
-                  disabled={!settings.acceptingOrders || submitting}
-                  onClick={handleSubmit}
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="size-4.5 animate-spin" aria-hidden="true" />
-                      Uploading document &amp; submitting…
-                    </>
-                  ) : (
-                    <>
-                      <Printer className="size-4.5" aria-hidden="true" />
-                      Submit Printing Order
-                    </>
-                  )}
-                </Button>
-
-                <div className="mt-3">
-                  {submitError ? (
-                    <ErrorText>{submitError}</ErrorText>
-                  ) : !settings.acceptingOrders ? (
-                    <ErrorText>Ordering is disabled while the shop is closed.</ErrorText>
-                  ) : attempted && (!document || !uploadedFile || !breakdown || rangeInvalid) ? (
-                    <ErrorText>
-                      Please upload a document file and check your page selection before
-                      submitting.
-                    </ErrorText>
-                  ) : attempted && !step4Done ? (
-                    <ErrorText>
-                      Please add your name and a valid 10-digit mobile number above.
-                    </ErrorText>
-                  ) : (
-                    <p className="text-center text-xs leading-relaxed text-muted-foreground">
-                      You&apos;ll receive an order ID to track your print status. Pay at
-                      the counter when you collect your prints.
-                    </p>
-                  )}
-                </div>
-              </StepCard>
+              </div>
             </div>
 
-            <p className="mt-8 text-center text-xs text-muted-foreground">
-              <Link href="/" className="transition-colors hover:text-foreground">
-                Powered by imprint
-              </Link>
-            </p>
+            <form onSubmit={handleCustomerSignIn} className="mt-5 flex flex-col gap-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="signin-name"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    Your name
+                  </label>
+                  <Input
+                    id="signin-name"
+                    value={loginName}
+                    onChange={(e) => setLoginName(e.target.value)}
+                    placeholder="e.g. Rohan Sharma"
+                    autoComplete="name"
+                    aria-invalid={nameError}
+                    className="h-10 bg-card"
+                  />
+                  {nameError ? <ErrorText>Please enter your full name.</ErrorText> : null}
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="signin-phone"
+                    className="text-sm font-medium text-foreground"
+                  >
+                    Mobile number
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="signin-phone"
+                      type="tel"
+                      inputMode="numeric"
+                      autoComplete="tel"
+                      disabled={otpVerified}
+                      value={loginPhone}
+                      onChange={(e) => {
+                        setLoginPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
+                        setOtpSent(false)
+                        setOtpVerified(false)
+                      }}
+                      placeholder="10-digit mobile number"
+                      aria-invalid={phoneError}
+                      className="h-10 bg-card"
+                    />
+                    {SMS_OTP_ENABLED && !otpVerified ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={authBusy || normalizePhone(loginPhone).length !== 10}
+                        onClick={handleSendOtp}
+                        className="h-10 shrink-0 px-3"
+                      >
+                        {authBusy ? 'Sending…' : otpSent ? 'Resend' : 'Send OTP'}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {phoneError ? (
+                    <ErrorText>Enter a valid 10-digit mobile number.</ErrorText>
+                  ) : null}
+                </div>
+              </div>
+
+              {SMS_OTP_ENABLED && otpSent && !otpVerified ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
+                  <Input
+                    value={otpCode}
+                    inputMode="numeric"
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="Enter 6-digit SMS OTP"
+                    className="h-9 max-w-[200px] bg-card font-mono"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={authBusy || otpCode.length < 4}
+                    onClick={handleVerifyOtp}
+                    className="h-9 px-4"
+                  >
+                    {authBusy ? 'Verifying…' : 'Verify OTP'}
+                  </Button>
+                </div>
+              ) : null}
+
+              {otpVerified ? (
+                <p className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                  <CheckCircle2 className="size-4" aria-hidden="true" />
+                  Mobile number verified via SMS OTP
+                </p>
+              ) : null}
+              {otpMessage && !otpVerified ? (
+                <p className="text-xs text-primary">{otpMessage}</p>
+              ) : null}
+              {authError ? <ErrorText>{authError}</ErrorText> : null}
+
+              <Button type="submit" className="h-11 w-full gap-2 text-sm font-semibold" disabled={authBusy}>
+                {authBusy ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                    Signing in…
+                  </>
+                ) : (
+                  <>
+                    Continue to {shop.name}
+                    <ArrowRight className="size-4" aria-hidden="true" />
+                  </>
+                )}
+              </Button>
+
+              <p className="flex items-start gap-2 rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+                <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                Your session is scoped securely so you can track your active prints and view
+                your past orders at this shop.
+              </p>
+            </form>
+          </Panel>
+        ) : (
+          <>
+            {/* Shop-scoped active & previous orders for this signed-in customer */}
+            {shopOrders.length > 0 ? (
+              <Panel className="mb-6">
+                <PanelHeader
+                  title={`Your Orders at ${shop.name}`}
+                  description="Track your current and previous orders at this shop."
+                  actions={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={refreshingOrders}
+                      onClick={handleRefreshShopOrders}
+                      className="h-8 gap-1.5 px-2.5"
+                    >
+                      <RefreshCw
+                        className={cn('size-3.5', refreshingOrders && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                      Refresh
+                    </Button>
+                  }
+                />
+                <ul className="divide-y divide-border">
+                  {shopOrders.slice(0, 5).map((ord) => {
+                    const expanded = expandedOrderId === ord.id
+                    return (
+                      <li key={ord.id} className="px-4 py-3.5 sm:px-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileText
+                              className="size-4 shrink-0 text-primary"
+                              aria-hidden="true"
+                            />
+                            <span className="font-mono text-xs font-semibold text-foreground">
+                              {ord.id}
+                            </span>
+                            <span className="truncate text-sm font-medium text-foreground">
+                              {ord.document.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2.5">
+                            <span className="tabular text-xs font-semibold text-foreground">
+                              {formatCurrency(ord.amount)}
+                            </span>
+                            <StatusBadge status={ord.status} />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedOrderId(expanded ? null : ord.id)
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs font-medium text-foreground hover:bg-muted"
+                            >
+                              {expanded ? 'Hide' : 'Track'}
+                              {expanded ? (
+                                <ChevronUp className="size-3.5" aria-hidden="true" />
+                              ) : (
+                                <ChevronDown className="size-3.5" aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Placed {formatDateTime(ord.createdAt)} · {ord.preferences.copies}{' '}
+                          {ord.preferences.copies === 1 ? 'copy' : 'copies'} ·{' '}
+                          {ord.preferences.selectedPages} pages
+                        </p>
+                        {expanded ? (
+                          <div className="mt-3 border-t border-border pt-3">
+                            <OrderTimeline order={ord} />
+                          </div>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </Panel>
+            ) : null}
+
+            {submittedOrder ? (
+              <OrderConfirmation order={submittedOrder} onNewOrder={handleNewOrder} />
+            ) : (
+              <>
+                <div className="mb-5 text-center sm:text-left">
+                  <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">
+                    Place Your Printing Order
+                  </h1>
+                  <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                    Upload your document, choose how you want it printed, and submit.
+                  </p>
+                </div>
+
+                <ol
+                  aria-label="Order steps"
+                  className="mb-5 grid grid-cols-4 gap-1.5 rounded-xl border border-border bg-card p-3 shadow-[0_1px_2px_rgba(20,28,43,0.04)]"
+                >
+                  {[
+                    { num: 1, label: 'Upload' },
+                    { num: 2, label: 'Options' },
+                    { num: 3, label: 'Summary' },
+                    { num: 4, label: 'Submit' },
+                  ].map((s) => {
+                    const st = stateFor(s.num)
+                    return (
+                      <li key={s.num} className="flex flex-col items-center gap-1.5 text-center">
+                        <span
+                          className={cn(
+                            'flex size-6 items-center justify-center rounded-full text-xs font-semibold',
+                            st === 'complete' && 'bg-success text-success-foreground',
+                            st === 'current' && 'bg-primary text-primary-foreground',
+                            st === 'upcoming' && 'bg-muted text-muted-foreground',
+                          )}
+                        >
+                          {st === 'complete' ? <Check className="size-3.5" /> : s.num}
+                        </span>
+                        <span
+                          className={cn(
+                            'text-[11px] font-medium',
+                            st === 'upcoming' ? 'text-muted-foreground' : 'text-foreground',
+                          )}
+                        >
+                          {s.label}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ol>
+
+                {!settings.acceptingOrders ? (
+                  <div className="mb-5 flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning-soft px-4 py-3 text-sm text-warning">
+                    <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    <p className="leading-relaxed">
+                      This shop is not accepting new orders right now.
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col gap-4 sm:gap-5">
+                  <StepCard
+                    step={1}
+                    title="Upload Documents"
+                    description="Add the document you want to print."
+                    state={stateFor(1)}
+                  >
+                    <UploadStep
+                      document={document}
+                      file={uploadedFile}
+                      sourceLabel={sourceLabel}
+                      onChange={handleDocumentChange}
+                    />
+                  </StepCard>
+
+                  <StepCard
+                    step={2}
+                    title="Printing Preferences"
+                    description="Tell us how you want it printed. Prices update as you choose."
+                    state={stateFor(2)}
+                  >
+                    <PreferencesStep
+                      preferences={draft}
+                      onChange={patchDraft}
+                      document={document}
+                      pricing={pricing}
+                      settings={settings}
+                    />
+                  </StepCard>
+
+                  <StepCard
+                    step={3}
+                    title="Order Summary"
+                    description="Check the details and your estimated price."
+                    state={stateFor(3)}
+                  >
+                    <OrderSummary
+                      document={document}
+                      preferences={preferences}
+                      breakdown={breakdown}
+                      pricing={pricing}
+                    />
+                  </StepCard>
+
+                  <StepCard
+                    step={4}
+                    title="Submit Order"
+                    description={`Submitting as ${customer.name} (+91 ${formatPhone(customer.phone)}).`}
+                    state={stateFor(4)}
+                  >
+                    <Button
+                      type="button"
+                      className="h-12 w-full gap-2 text-[15px] font-semibold"
+                      disabled={!settings.acceptingOrders || submitting}
+                      onClick={handleSubmit}
+                    >
+                      {submitting ? (
+                        <>
+                          <Loader2 className="size-4.5 animate-spin" aria-hidden="true" />
+                          Uploading document &amp; submitting…
+                        </>
+                      ) : (
+                        <>
+                          <Printer className="size-4.5" aria-hidden="true" />
+                          Submit Printing Order
+                        </>
+                      )}
+                    </Button>
+
+                    <div className="mt-3">
+                      {submitError ? (
+                        <ErrorText>{submitError}</ErrorText>
+                      ) : !settings.acceptingOrders ? (
+                        <ErrorText>Ordering is disabled while the shop is closed.</ErrorText>
+                      ) : attempted && (!document || !hasDocReady || !breakdown || rangeInvalid) ? (
+                        <ErrorText>
+                          Please upload a document file and check your page selection
+                          before submitting.
+                        </ErrorText>
+                      ) : (
+                        <p className="text-center text-xs leading-relaxed text-muted-foreground">
+                          You&apos;ll receive an order ID to track your print status. Pay at
+                          the counter when you collect your prints.
+                        </p>
+                      )}
+                    </div>
+                  </StepCard>
+                </div>
+              </>
+            )}
           </>
         )}
+
+        <p className="mt-8 text-center text-xs text-muted-foreground">
+          <Link href="/" className="transition-colors hover:text-foreground">
+            Powered by imprint
+          </Link>
+        </p>
       </main>
     </div>
   )

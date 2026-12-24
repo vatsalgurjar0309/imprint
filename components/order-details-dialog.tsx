@@ -40,10 +40,12 @@ export function OrderDetailsDialog({
   order,
   open,
   onOpenChange,
+  previewEndpoint,
 }: {
   order: Order | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  previewEndpoint?: string
 }) {
   const [previewOpen, setPreviewOpen] = useState(false)
 
@@ -172,6 +174,7 @@ export function OrderDetailsDialog({
         open={previewOpen}
         onOpenChange={setPreviewOpen}
         orderId={order.id}
+        previewEndpoint={previewEndpoint}
         document={document}
         preferences={preferences}
         customerName={order.customerName}

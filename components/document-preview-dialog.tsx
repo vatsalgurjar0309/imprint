@@ -20,6 +20,7 @@ interface DocumentPreviewDialogProps {
   onOpenChange: (open: boolean) => void
   document: PrintDocument | null
   orderId?: string
+  previewEndpoint?: string
   localFileUrl?: string | null
   preferences?: PrintPreferences | null
   customerName?: string
@@ -30,6 +31,7 @@ export function DocumentPreviewDialog({
   onOpenChange,
   document,
   orderId,
+  previewEndpoint = '/api/owner/documents/preview',
   localFileUrl,
   preferences,
   customerName,
@@ -50,7 +52,7 @@ export function DocumentPreviewDialog({
     setLoadingUrl(true)
     setUrlError('')
 
-    fetch(`/api/owner/documents/preview?orderNumber=${encodeURIComponent(orderId)}`, {
+    fetch(`${previewEndpoint}?orderNumber=${encodeURIComponent(orderId)}`, {
       cache: 'no-store',
     })
       .then(async (res) => {
@@ -70,7 +72,7 @@ export function DocumentPreviewDialog({
     return () => {
       cancelled = true
     }
-  }, [open, orderId, localFileUrl])
+  }, [open, orderId, previewEndpoint, localFileUrl])
 
   if (!document) return null
 

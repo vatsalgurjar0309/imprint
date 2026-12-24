@@ -2,7 +2,8 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Check, CheckCircle2, Copy, FolderLock, Search } from 'lucide-react'
+import { Check, CheckCircle2, Copy, FolderLock, Loader2, Search } from 'lucide-react'
+import { ErrorText } from '@/components/section'
 import { StatusBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -17,9 +18,11 @@ export function OrderConfirmation({
   order: Order
   onNewOrder: () => void
 }) {
-  const { shop, addVaultDocument } = useStore()
+  const { shop } = useStore()
   const [copied, setCopied] = useState(false)
   const [saveChecked, setSaveChecked] = useState(false)
+  const [savingVault, setSavingVault] = useState(false)
+  const [vaultError, setVaultError] = useState('')
   const [saved, setSaved] = useState(false)
 
   async function copyOrderId() {
@@ -32,13 +35,26 @@ export function OrderConfirmation({
     }
   }
 
-  function saveToVault() {
-    addVaultDocument({
-      name: order.document.name,
-      sizeKb: order.document.sizeKb,
-      pages: order.document.pages,
-    })
-    setSaved(true)
+  async function saveToVault() {
+    setSavingVault(true)
+    setVaultError('')
+    try {
+      const res = await fetch('/api/customer/vault', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fromOrderNumber: order.id }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setVaultError(json.error || 'Unable to save document to your vault.')
+        return
+      }
+      setSaved(true)
+    } catch {
+      setVaultError('Network error while saving to vault.')
+    } finally {
+      setSavingVault(false)
+    }
   }
 
   return (
@@ -134,12 +150,16 @@ export function OrderConfirmation({
               Save this document to my Document Vault
             </span>
             <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-              Optional. Keep a copy for future printing. Documents are never saved
-              automatically, and your vault is stored separately from the shop&apos;s
-              records.
+              Optional. Keep a separate private copy for future printing. Your vault is
+              completely isolated from the shop&apos;s temporary storage.
             </span>
           </label>
         </div>
+        {vaultError ? (
+          <div className="mt-2 sm:pl-7">
+            <ErrorText>{vaultError}</ErrorText>
+          </div>
+        ) : null}
         <div className="mt-3 flex flex-wrap items-center gap-3 sm:pl-7">
           {saved ? (
             <p className="inline-flex items-center gap-1.5 text-sm font-medium text-success">
@@ -150,15 +170,16 @@ export function OrderConfirmation({
             <Button
               type="button"
               variant="outline"
-              className="h-9 px-3.5"
-              disabled={!saveChecked}
+              className="h-9 gap-1.5 px-3.5"
+              disabled={!saveChecked || savingVault}
               onClick={saveToVault}
             >
-              Save to vault
+              {savingVault ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {savingVault ? 'Saving…' : 'Save to vault'}
             </Button>
           )}
           <Link
-            href="/account?tab=vault"
+            href={`/account?tab=vault&shop=${shop.slug}`}
             className="text-sm font-medium text-primary underline underline-offset-2 hover:text-primary/80"
           >
             Open Document Vault
@@ -174,7 +195,7 @@ export function OrderConfirmation({
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               Track it any time using your order ID{' '}
               <span className="font-mono text-foreground">{order.id}</span> and your mobile
-              number. No account is needed.
+              number, or right in your shop orders list.
             </p>
           </div>
         </div>
@@ -195,7 +216,7 @@ export function OrderConfirmation({
             Place another order
           </Button>
           <Link
-            href="/account"
+            href={`/account?shop=${shop.slug}`}
             className={cn(buttonVariants({ variant: 'ghost' }), 'h-10 px-4')}
           >
             Go to My Orders
