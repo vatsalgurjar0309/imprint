@@ -1,0 +1,134 @@
+import 'server-only'
+
+import type { InitialTenantData } from '@/components/store-provider'
+import { DEFAULT_SETTINGS, SHOP } from '@/lib/mock-data'
+import { DEFAULT_PRICING } from '@/lib/pricing'
+import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { isSupabaseConfigured } from '@/lib/supabase/env'
+import { createSupabaseServerClient } from '@/lib/supabase/server'
+
+export type PublicShopLookupResult =
+  | { kind: 'found'; tenant: InitialTenantData; description: string | null; logoUrl: string | null }
+  | { kind: 'suspended'; shopName: string }
+  | { kind: 'not_found' }
+
+export async function getPublicShopBySlug(slug: string): Promise<PublicShopLookupResult> {
+  const cleanSlug = slug.trim().toLowerCase()
+
+  if (!isSupabaseConfigured()) {
+    if (cleanSlug === SHOP.slug) {
+      return {
+        kind: 'found',
+        tenant: {
+          shop: SHOP,
+          pricing: DEFAULT_PRICING,
+          settings: DEFAULT_SETTINGS,
+          orders: [],
+        },
+        description: null,
+        logoUrl: null,
+      }
+    }
+    return { kind: 'not_found' }
+  }
+
+  const supabase = await createSupabaseServerClient()
+  const { data: activeShop } = await supabase
+    .from('shops')
+    .select(
+      'id, name, slug, address, city, state, pincode, contact_number, operating_hours, logo_url, description, status',
+    )
+    .eq('slug', cleanSlug)
+    .eq('status', 'active')
+    .maybeSingle()
+
+  if (!activeShop) {
+    // Distinguish suspended shop from missing shop without exposing private data
+    try {
+      const admin = createSupabaseAdminClient()
+      const { data: maybeShop } = await admin
+        .from('shops')
+        .select('name, status')
+        .eq('slug', cleanSlug)
+        .maybeSingle()
+
+      if (maybeShop && maybeShop.status === 'suspended') {
+        return { kind: 'suspended', shopName: maybeShop.name }
+      }
+    } catch {
+      // Ignore if admin env is absent
+    }
+
+    if (cleanSlug === SHOP.slug) {
+      return {
+        kind: 'found',
+        tenant: {
+          shop: SHOP,
+          pricing: DEFAULT_PRICING,
+          settings: DEFAULT_SETTINGS,
+          orders: [],
+        },
+        description: null,
+        logoUrl: null,
+      }
+    }
+
+    return { kind: 'not_found' }
+  }
+
+  const [{ data: pricingRow }, { data: settingsRow }] = await Promise.all([
+    supabase
+      .from('shop_pricing')
+      .select('*')
+      .eq('shop_id', activeShop.id)
+      .maybeSingle(),
+    supabase
+      .from('shop_settings')
+      .select('accepting_orders, staple_supported, retention_days')
+      .eq('shop_id', activeShop.id)
+      .maybeSingle(),
+  ])
+
+  const fullAddress = [
+    activeShop.address,
+    activeShop.city,
+    `${activeShop.state} ${activeShop.pincode}`.trim(),
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+  return {
+    kind: 'found',
+    tenant: {
+      shop: {
+        id: activeShop.id,
+        slug: activeShop.slug,
+        name: activeShop.name,
+        address: fullAddress,
+        phone: activeShop.contact_number,
+        hours: activeShop.operating_hours,
+      },
+      pricing: pricingRow
+        ? {
+            bwSingle: Number(pricingRow.bw_single),
+            bwDouble: Number(pricingRow.bw_double),
+            colorSingle: Number(pricingRow.color_single),
+            colorDouble: Number(pricingRow.color_double),
+            paperA4: Number(pricingRow.paper_a4),
+            paperA3: Number(pricingRow.paper_a3),
+            paperLegal: Number(pricingRow.paper_legal),
+            staplePerCopy: Number(pricingRow.staple_per_copy),
+            serviceCharge: Number(pricingRow.service_charge),
+          }
+        : DEFAULT_PRICING,
+      settings: {
+        acceptingOrders: settingsRow?.accepting_orders ?? true,
+        stapleSupported: settingsRow?.staple_supported ?? true,
+        retentionDays: (settingsRow?.retention_days ?? 7) as 0 | 1 | 3 | 5 | 7,
+      },
+      orders: [],
+    },
+    description: activeShop.description,
+    logoUrl: activeShop.logo_url,
+  }
+}
