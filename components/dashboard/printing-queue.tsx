@@ -64,7 +64,7 @@ function matchesFilter(order: Order, filter: QueueFilter): boolean {
 }
 
 export function PrintingQueue() {
-  const { orders, updateStatus, setMachine, togglePriority } = useStore()
+  const { orders, updateStatus, setMachine, togglePriority, refreshOrders } = useStore()
   const [filter, setFilter] = useState<QueueFilter>('all')
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [feedback, setFeedback] = useState<{
@@ -327,6 +327,8 @@ export function PrintingQueue() {
       <OrderDetailsDialog
         order={selectedOrder}
         open={!!selectedOrder}
+        allowPermanentDelete
+        onFilesDeleted={() => void refreshOrders()}
         onOpenChange={(open) => {
           if (!open) setSelectedOrder(null)
         }}

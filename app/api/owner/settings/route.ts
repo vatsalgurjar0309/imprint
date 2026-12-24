@@ -56,6 +56,7 @@ export async function PATCH(request: NextRequest) {
     body.retentionDays === 0 ||
     body.retentionDays === 1 ||
     body.retentionDays === 3 ||
+    body.retentionDays === 4 ||
     body.retentionDays === 5 ||
     body.retentionDays === 7
   ) {

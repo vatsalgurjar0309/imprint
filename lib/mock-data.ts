@@ -11,7 +11,6 @@ import type {
   PrintPreferences,
   Pricing,
   Shop,
-  VaultDocument,
 } from './types'
 
 export const SHOP: Shop = {
@@ -43,30 +42,6 @@ export const SAMPLE_UPLOAD: PrintDocument = {
 }
 
 export const SUPPORTED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png']
-
-export const SEED_VAULT: VaultDocument[] = [
-  {
-    id: 'doc-1',
-    name: 'Resume_AaravMehta.pdf',
-    sizeKb: 180,
-    pages: 2,
-    addedAt: Date.now() - 6 * 24 * 60 * 60 * 1000,
-  },
-  {
-    id: 'doc-2',
-    name: 'College_ID_Card.jpg',
-    sizeKb: 420,
-    pages: 1,
-    addedAt: Date.now() - 12 * 24 * 60 * 60 * 1000,
-  },
-  {
-    id: 'doc-3',
-    name: 'Seminar_Report.docx',
-    sizeKb: 760,
-    pages: 14,
-    addedAt: Date.now() - 21 * 24 * 60 * 60 * 1000,
-  },
-]
 
 interface SeedSpec {
   id: string

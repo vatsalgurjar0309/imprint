@@ -16,7 +16,6 @@ import {
   DEFAULT_SETTINGS,
   DEMO_CUSTOMER,
   MACHINES,
-  SEED_VAULT,
   SHOP,
 } from '@/lib/mock-data'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
@@ -30,7 +29,6 @@ import type {
   Pricing,
   Shop,
   ShopSettings,
-  VaultDocument,
 } from '@/lib/types'
 
 type ProgressStatus = Extract<OrderStatus, 'accepted' | 'printing' | 'ready' | 'completed'>
@@ -42,7 +40,6 @@ interface StoreValue {
   pricing: Pricing
   settings: ShopSettings
   customer: CustomerProfile
-  vault: VaultDocument[]
   ownerMode: boolean
   isRefreshing: boolean
   lastRefreshedAt: number | null
@@ -58,9 +55,6 @@ interface StoreValue {
   updateSettings: (patch: Partial<ShopSettings>) => void
   updateShop: (patch: Partial<Shop>) => void
   updateCustomer: (customer: CustomerProfile) => void
-  addVaultDocument: (doc: Omit<VaultDocument, 'id' | 'addedAt'>) => VaultDocument
-  renameVaultDocument: (id: string, name: string) => void
-  deleteVaultDocument: (id: string) => void
 }
 
 const StoreContext = createContext<StoreValue | null>(null)
@@ -111,7 +105,6 @@ export function StoreProvider({
     () => initialTenant?.settings ?? DEFAULT_SETTINGS,
   )
   const [customer, setCustomer] = useState<CustomerProfile>(DEMO_CUSTOMER)
-  const [vault, setVault] = useState<VaultDocument[]>(SEED_VAULT)
   const [now, setNow] = useState(() => Date.now())
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(() =>
@@ -389,29 +382,6 @@ export function StoreProvider({
 
   const updateCustomer = useCallback((next: CustomerProfile) => setCustomer(next), [])
 
-  const addVaultDocument = useCallback(
-    (doc: Omit<VaultDocument, 'id' | 'addedAt'>) => {
-      const created: VaultDocument = {
-        ...doc,
-        id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        addedAt: Date.now(),
-      }
-      setVault((current) => [created, ...current])
-      return created
-    },
-    [],
-  )
-
-  const renameVaultDocument = useCallback((id: string, name: string) => {
-    setVault((current) =>
-      current.map((doc) => (doc.id === id ? { ...doc, name } : doc)),
-    )
-  }, [])
-
-  const deleteVaultDocument = useCallback((id: string) => {
-    setVault((current) => current.filter((doc) => doc.id !== id))
-  }, [])
-
   const value = useMemo<StoreValue>(
     () => ({
       shop,
@@ -420,7 +390,6 @@ export function StoreProvider({
       pricing,
       settings,
       customer,
-      vault,
       ownerMode,
       isRefreshing,
       lastRefreshedAt,
@@ -436,9 +405,6 @@ export function StoreProvider({
       updateSettings,
       updateShop,
       updateCustomer,
-      addVaultDocument,
-      renameVaultDocument,
-      deleteVaultDocument,
     }),
     [
       now,
@@ -447,7 +413,6 @@ export function StoreProvider({
       pricing,
       settings,
       customer,
-      vault,
       ownerMode,
       isRefreshing,
       lastRefreshedAt,
@@ -463,9 +428,6 @@ export function StoreProvider({
       updateSettings,
       updateShop,
       updateCustomer,
-      addVaultDocument,
-      renameVaultDocument,
-      deleteVaultDocument,
     ],
   )
 

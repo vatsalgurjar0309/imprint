@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
 import { mapOrderRows, mapPricingRow, mapSettingsRow } from '@/lib/shops/mappers'
+import { purgeShopOrderDocuments } from '@/lib/storage/cleanup'
+import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
 
 export async function GET() {
@@ -11,6 +13,14 @@ export async function GET() {
 
   const supabase = await createSupabaseServerClient()
   const shopId = auth.ctx.membership.shopId
+
+  // Opportunistically purge expired documents for this shop
+  try {
+    const admin = createSupabaseAdminClient()
+    await purgeShopOrderDocuments({ admin, shopId, mode: 'expired' })
+  } catch {
+    // Non-fatal if background purge fails
+  }
 
   const [{ data: pricingRow }, { data: settingsRow }, { data: orderRows }, { data: docRows }] =
     await Promise.all([
@@ -24,9 +34,9 @@ export async function GET() {
         .limit(200),
       supabase
         .from('order_documents')
-        .select('order_id, original_filename, file_size, page_count')
+        .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
         .eq('shop_id', shopId)
-        .is('deleted_at', null),
+        .order('created_at', { ascending: true }),
     ])
 
   const shopMeta = auth.ctx.membership.shop

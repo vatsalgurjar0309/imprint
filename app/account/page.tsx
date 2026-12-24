@@ -6,13 +6,12 @@ import {
 import { getCustomerSession } from '@/lib/auth/customer-session'
 import { mapOrderRows } from '@/lib/shops/mappers'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
-import type { VaultDocument } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
 
 export const metadata: Metadata = {
   title: 'My account',
-  description: 'View your printing orders, saved documents and contact details.',
+  description: 'View your printing orders and contact details.',
 }
 
 export default async function AccountPage({
@@ -21,7 +20,7 @@ export default async function AccountPage({
   searchParams: Promise<{ tab?: string; shop?: string }>
 }) {
   const { tab, shop } = await searchParams
-  const initialTab = tab === 'vault' ? 'vault' : tab === 'settings' ? 'settings' : 'orders'
+  const initialTab = tab === 'settings' ? 'settings' : 'orders'
   const shopSlug = typeof shop === 'string' && shop.trim() ? shop.trim().toLowerCase() : undefined
 
   const session = await getCustomerSession()
@@ -32,7 +31,6 @@ export default async function AccountPage({
         initialTab={initialTab}
         initialCustomer={null}
         initialOrders={[]}
-        initialVault={[]}
         shopSlug={shopSlug}
       />
     )
@@ -61,14 +59,7 @@ export default async function AccountPage({
     ordersQuery = ordersQuery.eq('shop_id', shopFilterId)
   }
 
-  const [{ data: orderRows }, { data: vaultRows }] = await Promise.all([
-    ordersQuery,
-    admin
-      .from('customer_documents')
-      .select('id, original_filename, file_size, page_count, created_at')
-      .eq('customer_id', session.customerId)
-      .order('created_at', { ascending: false }),
-  ])
+  const { data: orderRows } = await ordersQuery
 
   const orderList = orderRows ?? []
   const orderIds = orderList.map((o) => o.id)
@@ -78,7 +69,7 @@ export default async function AccountPage({
     orderIds.length > 0
       ? admin
           .from('order_documents')
-          .select('order_id, original_filename, file_size, page_count')
+          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
           .in('order_id', orderIds)
       : Promise.resolve({ data: [] }),
     shopIds.length > 0
@@ -93,14 +84,6 @@ export default async function AccountPage({
     shopSlug: shopMap.get(ord.shopId)?.slug ?? '',
   }))
 
-  const initialVault: VaultDocument[] = (vaultRows ?? []).map((v) => ({
-    id: v.id,
-    name: v.original_filename,
-    sizeKb: Math.max(1, Math.round(v.file_size / 1024)),
-    pages: v.page_count,
-    addedAt: new Date(v.created_at).getTime(),
-  }))
-
   return (
     <AccountView
       initialTab={initialTab}
@@ -111,7 +94,6 @@ export default async function AccountPage({
         phoneVerified: session.phoneVerified,
       }}
       initialOrders={initialOrders}
-      initialVault={initialVault}
       shopSlug={shopSlug}
     />
   )

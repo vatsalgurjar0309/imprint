@@ -1,5 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
+import {
+  permanentlyDeleteOrderDocuments,
+  purgeShopOrderDocuments,
+} from '@/lib/storage/cleanup'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import type { Database } from '@/lib/supabase/database.types'
 
@@ -136,6 +140,32 @@ export async function PATCH(
   }
 
   await Promise.all(sideEffects)
+
+  // Handle retention / immediate permanent deletion & opportunistically purge expired files for this shop
+  if (patch.status === 'completed' || patch.status === 'rejected') {
+    const { data: settingsRow } = await admin
+      .from('shop_settings')
+      .select('retention_days, immediate_deletion')
+      .eq('shop_id', shopId)
+      .maybeSingle()
+
+    const immediate =
+      Boolean(settingsRow?.immediate_deletion) || settingsRow?.retention_days === 0
+
+    if (immediate) {
+      const { data: orderDocs } = await admin
+        .from('order_documents')
+        .select('id, order_id, storage_path, file_size')
+        .eq('order_id', existing.id)
+        .eq('shop_id', shopId)
+        .is('deleted_at', null)
+
+      await permanentlyDeleteOrderDocuments(admin, orderDocs ?? [])
+    }
+
+    // Best-effort purge of any already-expired documents for this shop
+    await purgeShopOrderDocuments({ admin, shopId, mode: 'expired' }).catch(() => null)
+  }
 
   return NextResponse.json({ ok: true, order: updated })
 }

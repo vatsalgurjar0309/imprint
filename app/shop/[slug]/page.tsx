@@ -9,7 +9,7 @@ import { getCustomerSession } from '@/lib/auth/customer-session'
 import { mapOrderRows } from '@/lib/shops/mappers'
 import { getPublicShopBySlug } from '@/lib/shops/public'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
-import type { Order, VaultDocument } from '@/lib/types'
+import type { Order } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
 
@@ -38,13 +38,10 @@ export async function generateMetadata({
 
 export default async function ShopOrderingPage({
   params,
-  searchParams,
 }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ doc?: string }>
 }) {
   const { slug } = await params
-  const { doc } = await searchParams
   const result = await getPublicShopBySlug(slug)
 
   if (result.kind === 'not_found') {
@@ -99,7 +96,6 @@ export default async function ShopOrderingPage({
 
   const session = await getCustomerSession()
   let initialShopOrders: Order[] = []
-  let prefilledVaultDoc: VaultDocument | null = null
 
   if (session) {
     const admin = createSupabaseAdminClient()
@@ -116,29 +112,11 @@ export default async function ShopOrderingPage({
       orderIds.length > 0
         ? await admin
             .from('order_documents')
-            .select('order_id, original_filename, file_size, page_count')
+            .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
             .in('order_id', orderIds)
         : { data: [] }
 
     initialShopOrders = mapOrderRows(orderRows ?? [], docRows ?? [])
-
-    if (typeof doc === 'string' && doc.trim()) {
-      const { data: vDoc } = await admin
-        .from('customer_documents')
-        .select('id, original_filename, file_size, page_count, created_at')
-        .eq('id', doc.trim())
-        .eq('customer_id', session.customerId)
-        .maybeSingle()
-      if (vDoc) {
-        prefilledVaultDoc = {
-          id: vDoc.id,
-          name: vDoc.original_filename,
-          sizeKb: Math.max(1, Math.round(vDoc.file_size / 1024)),
-          pages: vDoc.page_count,
-          addedAt: new Date(vDoc.created_at).getTime(),
-        }
-      }
-    }
   }
 
   return (
@@ -155,7 +133,6 @@ export default async function ShopOrderingPage({
             : null
         }
         initialShopOrders={initialShopOrders}
-        prefillVaultDoc={prefilledVaultDoc}
       />
     </StoreProvider>
   )

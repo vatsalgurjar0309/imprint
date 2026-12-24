@@ -33,14 +33,7 @@ export async function GET(request: NextRequest) {
     ordersQuery = ordersQuery.eq('shop_id', shopFilterId)
   }
 
-  const [{ data: orderRows }, { data: vaultRows }] = await Promise.all([
-    ordersQuery,
-    admin
-      .from('customer_documents')
-      .select('id, original_filename, file_size, page_count, created_at')
-      .eq('customer_id', session.customerId)
-      .order('created_at', { ascending: false }),
-  ])
+  const { data: orderRows } = await ordersQuery
 
   const orderList = orderRows ?? []
   const orderIds = orderList.map((o) => o.id)
@@ -50,7 +43,7 @@ export async function GET(request: NextRequest) {
     orderIds.length > 0
       ? admin
           .from('order_documents')
-          .select('order_id, original_filename, file_size, page_count')
+          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
           .in('order_id', orderIds)
       : Promise.resolve({ data: [] }),
     shopIds.length > 0
@@ -65,14 +58,6 @@ export async function GET(request: NextRequest) {
     shopSlug: shopMap.get(order.shopId)?.slug ?? '',
   }))
 
-  const vault = (vaultRows ?? []).map((v) => ({
-    id: v.id,
-    name: v.original_filename,
-    sizeKb: Math.max(1, Math.round(v.file_size / 1024)),
-    pages: v.page_count,
-    addedAt: new Date(v.created_at).getTime(),
-  }))
-
   return NextResponse.json({
     authenticated: true,
     customer: {
@@ -82,6 +67,5 @@ export async function GET(request: NextRequest) {
       phoneVerified: session.phoneVerified,
     },
     orders: mappedOrders,
-    vault,
   })
 }

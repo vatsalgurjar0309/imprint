@@ -9,6 +9,7 @@ export async function GET(request: NextRequest) {
   }
 
   const orderNumber = String(request.nextUrl.searchParams.get('orderNumber') ?? '').trim()
+  const docId = String(request.nextUrl.searchParams.get('docId') ?? '').trim()
   if (!orderNumber) {
     return NextResponse.json({ error: 'orderNumber is required.' }, { status: 400 })
   }
@@ -25,10 +26,17 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Order not found for your account.' }, { status: 404 })
   }
 
-  const { data: docRow } = await admin
+  let docQuery = admin
     .from('order_documents')
     .select('storage_path, original_filename, mime_type, deleted_at')
     .eq('order_id', orderRow.id)
+
+  if (docId) {
+    docQuery = docQuery.eq('id', docId)
+  }
+
+  const { data: docRow } = await docQuery
+    .order('created_at', { ascending: true })
     .limit(1)
     .maybeSingle()
 

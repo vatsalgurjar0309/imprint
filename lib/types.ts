@@ -27,9 +27,12 @@ export interface PrintPreferences {
 }
 
 export interface PrintDocument {
+  id?: string
   name: string
   sizeKb: number
   pages: number
+  deletedAt?: string | null
+  deletionScheduledAt?: string | null
 }
 
 /** Customer selections before page counts are resolved. */
@@ -74,6 +77,7 @@ export interface Order {
   customerName: string
   customerPhone: string
   document: PrintDocument
+  documents?: PrintDocument[]
   preferences: PrintPreferences
   breakdown: PriceBreakdown
   amount: number
@@ -88,15 +92,7 @@ export interface Order {
   rejectionReason?: string
 }
 
-export interface VaultDocument {
-  id: string
-  name: string
-  sizeKb: number
-  pages: number
-  addedAt: number
-}
-
-export type RetentionDays = 0 | 1 | 3 | 5 | 7
+export type RetentionDays = 0 | 1 | 3 | 4 | 5 | 7
 
 export interface ShopSettings {
   acceptingOrders: boolean

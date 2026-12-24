@@ -1,7 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { Eye, FileText, FileUp, Image as ImageIcon, Loader2, Trash2, Upload } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import {
+  Eye,
+  FileText,
+  FileUp,
+  Image as ImageIcon,
+  Loader2,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DocumentPreviewDialog } from '@/components/document-preview-dialog'
 import { ErrorText } from '@/components/section'
@@ -15,164 +24,264 @@ import type { PrintDocument } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
 const MAX_FILE_MB = 50
+const MAX_TOTAL_MB = 100
+const MAX_FILES = 10
 
-interface UploadStepProps {
-  document: PrintDocument | null
-  file: File | null
-  sourceLabel?: string | null
-  onChange: (document: PrintDocument | null, file: File | null) => void
+export interface UploadedFileItem {
+  id: string
+  doc: PrintDocument
+  file: File
 }
 
-export function UploadStep({ document, file, sourceLabel, onChange }: UploadStepProps) {
+interface UploadStepProps {
+  items: UploadedFileItem[]
+  onChange: (items: UploadedFileItem[]) => void
+}
+
+export function UploadStep({ items, onChange }: UploadStepProps) {
+  const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [parsing, setParsing] = useState(false)
   const [error, setError] = useState('')
-  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewItem, setPreviewItem] = useState<UploadedFileItem | null>(null)
   const [localUrl, setLocalUrl] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!file) {
+    if (!previewItem) {
       setLocalUrl(null)
       return
     }
-    const objectUrl = URL.createObjectURL(file)
+    const objectUrl = URL.createObjectURL(previewItem.file)
     setLocalUrl(objectUrl)
     return () => {
       URL.revokeObjectURL(objectUrl)
     }
-  }, [file])
+  }, [previewItem])
 
-  async function acceptFile(selectedFile: File) {
-    if (!isSupportedFile(selectedFile.name)) {
-      setError('This file type is not supported. Please upload a PDF, DOC, DOCX, JPG or PNG.')
+  async function acceptFiles(fileList: FileList | File[]) {
+    const incoming = Array.from(fileList)
+    if (incoming.length === 0) return
+
+    if (items.length + incoming.length > MAX_FILES) {
+      setError(`You can upload up to ${MAX_FILES} files per order.`)
       return
     }
-    if (selectedFile.size > MAX_FILE_MB * 1024 * 1024) {
-      setError(`This file is larger than ${MAX_FILE_MB} MB. Please upload a smaller file.`)
+
+    let runningBytes = items.reduce((sum, item) => sum + item.file.size, 0)
+
+    for (const selectedFile of incoming) {
+      if (!isSupportedFile(selectedFile.name)) {
+        setError(
+          `Unsupported file "${selectedFile.name}". Please upload PDF, DOC, DOCX, JPG or PNG files.`,
+        )
+        return
+      }
+      if (selectedFile.size > MAX_FILE_MB * 1024 * 1024) {
+        setError(
+          `"${selectedFile.name}" is larger than ${MAX_FILE_MB} MB. Please upload a smaller file.`,
+        )
+        return
+      }
+      runningBytes += selectedFile.size
+    }
+
+    if (runningBytes > MAX_TOTAL_MB * 1024 * 1024) {
+      setError(`Total combined upload size cannot exceed ${MAX_TOTAL_MB} MB per order.`)
       return
     }
+
     setError('')
     setParsing(true)
     try {
-      const parsed = await parseDocumentFromFile(selectedFile)
-      onChange(parsed, selectedFile)
+      const parsedItems: UploadedFileItem[] = []
+      for (const file of incoming) {
+        const doc = await parseDocumentFromFile(file)
+        parsedItems.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          doc,
+          file,
+        })
+      }
+      onChange([...items, ...parsedItems])
     } finally {
       setParsing(false)
     }
   }
 
-  function handleDrop(event: React.DragEvent<HTMLLabelElement>) {
+  function removeItem(id: string) {
+    setError('')
+    onChange(items.filter((item) => item.id !== id))
+  }
+
+  function handleDrop(event: React.DragEvent<HTMLElement>) {
     event.preventDefault()
     setDragging(false)
-    const dropped = event.dataTransfer.files?.[0]
-    if (dropped) void acceptFile(dropped)
+    if (event.dataTransfer.files?.length) {
+      void acceptFiles(event.dataTransfer.files)
+    }
   }
 
-  if (document) {
-    const Icon = isImageFile(document.name) ? ImageIcon : FileText
-    return (
-      <div>
-        <div className="flex flex-col gap-4 rounded-xl border border-border bg-muted/40 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-start gap-3">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-primary">
-              <Icon className="size-5" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <p className="text-sm font-medium break-all text-foreground">
-                {document.name}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                {document.pages} {document.pages === 1 ? 'page' : 'pages'} ·{' '}
-                {formatFileSize(document.sizeKb)}
-                {sourceLabel ? ` · ${sourceLabel}` : ''}
-              </p>
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              className="h-9 gap-1.5 px-3"
-              onClick={() => setPreviewOpen(true)}
-            >
-              <Eye className="size-4" aria-hidden="true" />
-              Preview
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              className="h-9 gap-1.5 px-3 text-destructive hover:bg-danger-soft hover:text-destructive"
-              onClick={() => onChange(null, null)}
-            >
-              <Trash2 className="size-4" aria-hidden="true" />
-              Remove
-            </Button>
-          </div>
-        </div>
-
-        <DocumentPreviewDialog
-          open={previewOpen}
-          onOpenChange={setPreviewOpen}
-          document={document}
-          localFileUrl={localUrl}
-        />
-      </div>
-    )
-  }
+  const totalPages = items.reduce((sum, item) => sum + item.doc.pages, 0)
+  const totalSizeKb = items.reduce((sum, item) => sum + item.doc.sizeKb, 0)
 
   return (
-    <div>
-      <label
-        htmlFor="customer-document-upload"
-        onDragOver={(event) => {
-          event.preventDefault()
-          setDragging(true)
+    <div className="flex flex-col gap-3">
+      <input
+        ref={inputRef}
+        id="customer-document-upload"
+        type="file"
+        multiple
+        className="sr-only"
+        accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
+        onChange={(event) => {
+          if (event.target.files?.length) {
+            void acceptFiles(event.target.files)
+          }
+          event.target.value = ''
         }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={handleDrop}
-        className={cn(
-          'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-9 text-center transition-colors',
-          dragging
-            ? 'border-primary bg-info-soft'
-            : 'border-border bg-muted/40 hover:border-primary/50 hover:bg-muted/70',
-        )}
-      >
-        <span className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-primary">
-          {parsing ? (
-            <Loader2 className="size-5 animate-spin" aria-hidden="true" />
-          ) : (
-            <Upload className="size-5" aria-hidden="true" />
-          )}
-        </span>
-        <span className="mt-3 text-sm font-medium text-foreground">
-          {parsing ? 'Reading document pages…' : 'Drag and drop your document here'}
-        </span>
-        <span className="mt-1 text-xs text-muted-foreground">or</span>
-        <span className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground shadow-[0_1px_2px_rgba(31,35,40,0.04)]">
-          <FileUp className="size-4" aria-hidden="true" />
-          Browse files
-        </span>
-        <input
-          id="customer-document-upload"
-          type="file"
-          className="sr-only"
-          accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
-          onChange={(event) => {
-            const selected = event.target.files?.[0]
-            if (selected) void acceptFile(selected)
-            event.target.value = ''
+      />
+
+      {items.length > 0 ? (
+        <>
+          <ul className="flex flex-col gap-2.5">
+            {items.map((item, idx) => {
+              const Icon = isImageFile(item.doc.name) ? ImageIcon : FileText
+              return (
+                <li
+                  key={item.id}
+                  className="flex flex-col gap-3 rounded-xl border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-primary">
+                      <Icon className="size-4.5" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium break-all text-foreground">
+                        {items.length > 1 ? `${idx + 1}. ` : ''}
+                        {item.doc.name}
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {item.doc.pages} {item.doc.pages === 1 ? 'page' : 'pages'} ·{' '}
+                        {formatFileSize(item.doc.sizeKb)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1.5 px-2.5"
+                      onClick={() => setPreviewItem(item)}
+                    >
+                      <Eye className="size-3.5" aria-hidden="true" />
+                      Preview
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 gap-1.5 px-2.5 text-destructive hover:bg-danger-soft hover:text-destructive"
+                      onClick={() => removeItem(item.id)}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      Remove
+                    </Button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+
+          <div
+            onDragOver={(event) => {
+              event.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={handleDrop}
+            className={cn(
+              'flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed px-4 py-3 transition-colors sm:flex-row sm:items-center',
+              dragging ? 'border-primary bg-info-soft' : 'border-border bg-muted/20',
+            )}
+          >
+            <p className="text-xs font-medium text-muted-foreground">
+              {items.length} {items.length === 1 ? 'file' : 'files'} selected ·{' '}
+              <span className="text-foreground">
+                {totalPages} total {totalPages === 1 ? 'page' : 'pages'}
+              </span>{' '}
+              · {formatFileSize(totalSizeKb)}
+            </p>
+            {items.length < MAX_FILES ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={parsing}
+                onClick={() => inputRef.current?.click()}
+                className="h-8 gap-1.5 px-3"
+              >
+                {parsing ? (
+                  <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Plus className="size-3.5" aria-hidden="true" />
+                )}
+                {parsing ? 'Reading files…' : 'Add more files'}
+              </Button>
+            ) : null}
+          </div>
+        </>
+      ) : (
+        <label
+          htmlFor="customer-document-upload"
+          onDragOver={(event) => {
+            event.preventDefault()
+            setDragging(true)
           }}
-        />
-        <span className="mt-4 text-xs text-muted-foreground">
-          Supports PDF, DOC, DOCX, JPG and PNG · Up to {MAX_FILE_MB} MB
-        </span>
-      </label>
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+          className={cn(
+            'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-9 text-center transition-colors',
+            dragging
+              ? 'border-primary bg-info-soft'
+              : 'border-border bg-muted/40 hover:border-primary/50 hover:bg-muted/70',
+          )}
+        >
+          <span className="flex size-11 items-center justify-center rounded-full border border-border bg-card text-primary">
+            {parsing ? (
+              <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="size-5" aria-hidden="true" />
+            )}
+          </span>
+          <span className="mt-3 text-sm font-medium text-foreground">
+            {parsing ? 'Reading document pages…' : 'Drag and drop one or more documents here'}
+          </span>
+          <span className="mt-1 text-xs text-muted-foreground">or</span>
+          <span className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3.5 text-sm font-medium text-foreground shadow-[0_1px_2px_rgba(31,35,40,0.04)]">
+            <FileUp className="size-4" aria-hidden="true" />
+            Browse files
+          </span>
+          <span className="mt-4 text-xs text-muted-foreground">
+            PDF, DOC, DOCX, JPG, PNG · Up to {MAX_FILES} files ({MAX_FILE_MB} MB per file)
+          </span>
+        </label>
+      )}
 
       {error ? (
-        <div className="mt-2">
+        <div className="mt-1">
           <ErrorText>{error}</ErrorText>
         </div>
       ) : null}
+
+      <DocumentPreviewDialog
+        open={!!previewItem}
+        onOpenChange={(open) => {
+          if (!open) setPreviewItem(null)
+        }}
+        document={previewItem?.doc ?? null}
+        localFileUrl={localUrl}
+      />
     </div>
   )
 }

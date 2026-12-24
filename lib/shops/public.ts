@@ -6,6 +6,7 @@ import { DEFAULT_PRICING } from '@/lib/pricing'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import { isSupabaseConfigured } from '@/lib/supabase/env'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
+import type { RetentionDays } from '@/lib/types'
 
 export type PublicShopLookupResult =
   | { kind: 'found'; tenant: InitialTenantData; description: string | null; logoUrl: string | null }
@@ -110,7 +111,7 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
       settings: {
         acceptingOrders: settingsRow?.accepting_orders ?? true,
         stapleSupported: settingsRow?.staple_supported ?? true,
-        retentionDays: (settingsRow?.retention_days ?? 7) as 0 | 1 | 3 | 5 | 7,
+        retentionDays: (settingsRow?.retention_days ?? 7) as RetentionDays,
       },
       orders: [],
     },

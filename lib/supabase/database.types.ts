@@ -130,7 +130,7 @@ export interface Database {
           shop_id: string
           accepting_orders: boolean
           staple_supported: boolean
-          retention_days: 0 | 1 | 3 | 5 | 7
+          retention_days: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion: boolean
           notification_preferences: Json
           created_at: string
@@ -140,7 +140,7 @@ export interface Database {
           shop_id: string
           accepting_orders?: boolean
           staple_supported?: boolean
-          retention_days?: 0 | 1 | 3 | 5 | 7
+          retention_days?: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion?: boolean
           notification_preferences?: Json
           created_at?: string
@@ -149,7 +149,7 @@ export interface Database {
         Update: {
           accepting_orders?: boolean
           staple_supported?: boolean
-          retention_days?: 0 | 1 | 3 | 5 | 7
+          retention_days?: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion?: boolean
           notification_preferences?: Json
           updated_at?: string

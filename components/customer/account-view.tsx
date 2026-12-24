@@ -1,56 +1,38 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import Link from 'next/link'
 import {
   ArrowRight,
   CheckCircle2,
   ExternalLink,
   FileText,
-  FolderLock,
-  Image as ImageIcon,
   Inbox,
-  Loader2,
   LogOut,
-  Pencil,
   RefreshCw,
   Search,
   Settings,
-  ShieldCheck,
-  Trash2,
-  Upload,
   User,
 } from 'lucide-react'
 import { Logo } from '@/components/logo'
 import { OrderDetailsDialog } from '@/components/order-details-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button, buttonVariants } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { EmptyState, ErrorText, Panel, PanelHeader } from '@/components/section'
-import { isImageFile, isSupportedFile } from '@/lib/documents'
 import {
   formatCurrency,
-  formatDate,
   formatDateTime,
-  formatFileSize,
   formatPhone,
   isValidPhone,
   normalizePhone,
 } from '@/lib/format'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
-import type { Order, VaultDocument } from '@/lib/types'
+import type { Order } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-type TabKey = 'orders' | 'vault' | 'settings'
+type TabKey = 'orders' | 'settings'
 
 export interface AccountOrder extends Order {
   shopName?: string
@@ -70,18 +52,15 @@ export function AccountView({
   initialTab,
   initialCustomer,
   initialOrders,
-  initialVault,
   shopSlug,
 }: {
   initialTab: TabKey
   initialCustomer: AccountCustomer | null
   initialOrders: AccountOrder[]
-  initialVault: VaultDocument[]
   shopSlug?: string
 }) {
   const [customer, setCustomer] = useState<AccountCustomer | null>(initialCustomer)
   const [orders, setOrders] = useState<AccountOrder[]>(initialOrders)
-  const [vault, setVault] = useState<VaultDocument[]>(initialVault)
 
   const [tab, setTab] = useState<TabKey>(initialTab)
   const [orderFilter, setOrderFilter] = useState<'all' | 'active' | 'completed'>('all')
@@ -98,14 +77,6 @@ export function AccountView({
   const [otpCode, setOtpCode] = useState('')
   const [otpVerified, setOtpVerified] = useState(false)
   const [otpMsg, setOtpMsg] = useState('')
-
-  // Vault actions
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const [vaultError, setVaultError] = useState('')
-  const [vaultBusy, setVaultBusy] = useState(false)
-  const [renameTarget, setRenameTarget] = useState<VaultDocument | null>(null)
-  const [renameValue, setRenameValue] = useState('')
-  const [deleteTarget, setDeleteTarget] = useState<VaultDocument | null>(null)
 
   // Settings form
   const [name, setName] = useState(initialCustomer?.name ?? '')
@@ -137,7 +108,6 @@ export function AccountView({
       const json = await res.json()
       setCustomer(json.customer)
       setOrders(json.orders ?? [])
-      setVault(json.vault ?? [])
       setName(json.customer?.name ?? '')
     } finally {
       setRefreshing(false)
@@ -233,75 +203,12 @@ export function AccountView({
     await fetch('/api/customer/logout', { method: 'POST' })
     setCustomer(null)
     setOrders([])
-    setVault([])
     setLoginName('')
     setLoginPhone('')
     setOtpSent(false)
     setOtpCode('')
     setOtpVerified(false)
     setLoginAttempted(false)
-  }
-
-  async function handleVaultUpload(file: File | undefined) {
-    if (!file) return
-    if (!isSupportedFile(file.name)) {
-      setVaultError('Unsupported file type. Please upload a PDF, DOC, DOCX, JPG or PNG.')
-      return
-    }
-    if (file.size > 50 * 1024 * 1024) {
-      setVaultError('This file is larger than 50 MB.')
-      return
-    }
-    setVaultError('')
-    setVaultBusy(true)
-    try {
-      const form = new FormData()
-      form.append('file', file)
-      const res = await fetch('/api/customer/vault', { method: 'POST', body: form })
-      const json = await res.json()
-      if (!res.ok) {
-        setVaultError(json.error || 'Upload failed.')
-        return
-      }
-      setVault((current) => [json.document as VaultDocument, ...current])
-    } catch {
-      setVaultError('Network error while uploading document.')
-    } finally {
-      setVaultBusy(false)
-    }
-  }
-
-  function openRename(doc: VaultDocument) {
-    setRenameTarget(doc)
-    setRenameValue(doc.name)
-  }
-
-  async function submitRename() {
-    if (!renameTarget) return
-    const nextName = renameValue.trim()
-    if (nextName.length < 1) return
-    const res = await fetch(`/api/customer/vault/${encodeURIComponent(renameTarget.id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: nextName }),
-    })
-    if (res.ok) {
-      setVault((current) =>
-        current.map((d) => (d.id === renameTarget.id ? { ...d, name: nextName } : d)),
-      )
-    }
-    setRenameTarget(null)
-  }
-
-  async function confirmDelete() {
-    if (!deleteTarget) return
-    const res = await fetch(`/api/customer/vault/${encodeURIComponent(deleteTarget.id)}`, {
-      method: 'DELETE',
-    })
-    if (res.ok) {
-      setVault((current) => current.filter((d) => d.id !== deleteTarget.id))
-    }
-    setDeleteTarget(null)
   }
 
   async function handleSaveSettings(event: React.FormEvent<HTMLFormElement>) {
@@ -356,8 +263,7 @@ export function AccountView({
               Sign in to My Account
             </h1>
             <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-              Enter your name and mobile number to view your printing orders and Document
-              Vault.
+              Enter your name and mobile number to view your printing orders and profile.
             </p>
 
             <form onSubmit={handleSignIn} className="mt-6 flex flex-col gap-4">
@@ -452,7 +358,6 @@ export function AccountView({
             {(
               [
                 { key: 'orders', label: 'My Orders', icon: FileText },
-                { key: 'vault', label: 'Document Vault', icon: FolderLock },
                 { key: 'settings', label: 'Settings', icon: Settings },
               ] as const
             ).map((item) => {
@@ -557,11 +462,7 @@ export function AccountView({
         <main className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              {tab === 'orders'
-                ? 'My Orders'
-                : tab === 'vault'
-                  ? 'Document Vault'
-                  : 'Account Settings'}
+              {tab === 'orders' ? 'My Orders' : 'Account Settings'}
             </h1>
             <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
               Signed in as {customer.name} · +91 {formatPhone(customer.phone)}
@@ -577,9 +478,6 @@ export function AccountView({
             <TabsList className="h-10 w-full sm:w-fit lg:hidden">
               <TabsTrigger value="orders" className="flex-1 px-3.5 sm:flex-none">
                 My Orders
-              </TabsTrigger>
-              <TabsTrigger value="vault" className="flex-1 px-3.5 sm:flex-none">
-                Document Vault
               </TabsTrigger>
               <TabsTrigger value="settings" className="flex-1 px-3.5 sm:flex-none">
                 Settings
@@ -695,145 +593,6 @@ export function AccountView({
               </Panel>
             </TabsContent>
 
-            {/* Document Vault */}
-            <TabsContent value="vault">
-              <Panel>
-                <PanelHeader
-                  title="My Document Vault"
-                  description="Optional documents you saved for future printing. Stored separately from any shop's temporary storage."
-                  actions={
-                    <>
-                      <input
-                        ref={fileInputRef}
-                        id="vault-upload"
-                        type="file"
-                        className="sr-only"
-                        accept=".pdf,.doc,.docx,.jpg,.jpeg,.png"
-                        onChange={(event) => {
-                          void handleVaultUpload(event.target.files?.[0])
-                          event.target.value = ''
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        disabled={vaultBusy}
-                        className="h-9 gap-1.5 px-3.5"
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        {vaultBusy ? (
-                          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <Upload className="size-4" aria-hidden="true" />
-                        )}
-                        {vaultBusy ? 'Uploading…' : 'Upload document'}
-                      </Button>
-                    </>
-                  }
-                />
-
-                {vaultError ? (
-                  <div className="border-b border-border px-4 py-2.5 sm:px-5">
-                    <ErrorText>{vaultError}</ErrorText>
-                  </div>
-                ) : null}
-
-                {vault.length === 0 ? (
-                  <EmptyState
-                    icon={<FolderLock className="size-5" aria-hidden="true" />}
-                    title="Your vault is empty"
-                    description="Upload a document here or choose 'Save to vault' after placing an order to reuse it later."
-                    action={
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="h-9 gap-1.5 px-3.5"
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        <Upload className="size-4" aria-hidden="true" />
-                        Upload document
-                      </Button>
-                    }
-                  />
-                ) : (
-                  <ul className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5">
-                    {vault.map((doc) => {
-                      const Icon = isImageFile(doc.name) ? ImageIcon : FileText
-                      return (
-                        <li
-                          key={doc.id}
-                          className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4"
-                        >
-                          <div className="flex items-start gap-3">
-                            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-info-soft text-primary">
-                              <Icon className="size-4.5" aria-hidden="true" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-medium break-all text-foreground">
-                                {doc.name}
-                              </p>
-                              <p className="mt-1 text-xs text-muted-foreground">
-                                {doc.pages} {doc.pages === 1 ? 'page' : 'pages'} ·{' '}
-                                {formatFileSize(doc.sizeKb)}
-                              </p>
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                Saved {formatDate(doc.addedAt)}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {targetShopSlug ? (
-                              <Link
-                                href={`/shop/${targetShopSlug}?doc=${doc.id}`}
-                                className={cn(
-                                  buttonVariants({ variant: 'outline' }),
-                                  'h-8 flex-1 px-3',
-                                )}
-                              >
-                                Use for new order
-                              </Link>
-                            ) : (
-                              <span className="flex-1 text-xs text-muted-foreground">
-                                Scan a shop QR to print
-                              </span>
-                            )}
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Rename ${doc.name}`}
-                              onClick={() => openRename(doc)}
-                              className="text-muted-foreground hover:text-foreground"
-                            >
-                              <Pencil className="size-4" aria-hidden="true" />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Delete ${doc.name}`}
-                              onClick={() => setDeleteTarget(doc)}
-                              className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
-                            >
-                              <Trash2 className="size-4" aria-hidden="true" />
-                            </Button>
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                )}
-
-                <div className="flex items-start gap-2 rounded-b-xl border-t border-border bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground sm:px-5">
-                  <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  <p>
-                    Placing an order never adds a document to your vault automatically.
-                    Deleting a shop&apos;s temporary copy never removes files from your
-                    Document Vault.
-                  </p>
-                </div>
-              </Panel>
-            </TabsContent>
-
             {/* Account settings */}
             <TabsContent value="settings">
               <Panel>
@@ -918,84 +677,6 @@ export function AccountView({
           if (!open) setSelectedOrder(null)
         }}
       />
-
-      {/* Rename vault document */}
-      <Dialog
-        open={!!renameTarget}
-        onOpenChange={(open) => {
-          if (!open) setRenameTarget(null)
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Rename document</DialogTitle>
-            <DialogDescription>
-              Give this document a name that is easy to recognise later.
-            </DialogDescription>
-          </DialogHeader>
-          <Input
-            value={renameValue}
-            onChange={(event) => setRenameValue(event.target.value)}
-            aria-label="Document name"
-            autoFocus
-            className="h-10"
-          />
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-9 px-3.5"
-              onClick={() => setRenameTarget(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              className="h-9 px-3.5"
-              disabled={renameValue.trim().length < 1}
-              onClick={submitRename}
-            >
-              Save name
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delete vault document */}
-      <Dialog
-        open={!!deleteTarget}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null)
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Delete document</DialogTitle>
-            <DialogDescription>
-              &ldquo;{deleteTarget?.name}&rdquo; will be permanently removed from your
-              Document Vault.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              className="h-9 px-3.5"
-              onClick={() => setDeleteTarget(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              className="h-9 px-3.5"
-              onClick={confirmDelete}
-            >
-              Delete document
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

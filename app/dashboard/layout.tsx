@@ -37,9 +37,9 @@ export default async function DashboardLayout({
         .limit(200),
       supabase
         .from('order_documents')
-        .select('order_id, original_filename, file_size, page_count')
+        .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
         .eq('shop_id', shopId)
-        .is('deleted_at', null),
+        .order('created_at', { ascending: true }),
     ])
 
   const initialTenant: InitialTenantData = {

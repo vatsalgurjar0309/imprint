@@ -55,13 +55,13 @@ const FEATURES = [
     icon: Timer,
     title: 'Temporary Document Storage',
     description:
-      'Shop-side files are deleted automatically after the shop’s retention window — 7 days by default.',
+      'Shop-side files are deleted automatically or permanently by the shopkeeper after 1, 3, 4, or 7 days.',
   },
   {
     icon: FolderLock,
-    title: 'Customer Document Vault',
+    title: 'Multi-File Batch Upload',
     description:
-      'Customers can optionally save documents in their own private vault for future printing.',
+      'Customers can upload multiple documents in a single order with live total page counts and pricing.',
   },
   {
     icon: BarChart3,
@@ -109,15 +109,15 @@ const PRIVACY_POINTS = [
   },
   {
     icon: Timer,
-    title: 'Automatic deletion',
+    title: 'Automatic & manual deletion',
     description:
-      'Shop-side copies are removed 1 to 7 days after completion — or immediately, if the shop chooses.',
+      'Shop-side copies can be removed permanently in 1, 3, 4, or 7 days — or deleted immediately at any time.',
   },
   {
     icon: FolderLock,
-    title: 'A separate vault',
+    title: 'Strict shop isolation',
     description:
-      'Documents a customer explicitly saves live in their own vault and never enter a shop’s records.',
+      'No permanent personal file storage. Every shop can access only its own active order documents.',
   },
   {
     icon: Settings2,
@@ -594,7 +594,7 @@ export default function LandingPage() {
                 </li>
                 <li>
                   <Link href="/account" className="text-foreground hover:text-primary">
-                    Customer Account &amp; Vault
+                    Customer Orders &amp; Account
                   </Link>
                 </li>
               </ul>

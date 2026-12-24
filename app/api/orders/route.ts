@@ -7,15 +7,28 @@ import {
   encodeCustomerSessionToken,
   getCustomerSession,
 } from '@/lib/auth/customer-session'
-import { fileExtension, isImageFile, isSupportedFile } from '@/lib/documents'
+import {
+  estimatePages,
+  fileExtension,
+  isImageFile,
+  isSupportedFile,
+} from '@/lib/documents'
 import { normalizePhone } from '@/lib/format'
 import { calculatePrice, DEFAULT_PRICING, parsePageRange } from '@/lib/pricing'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import type { Json } from '@/lib/supabase/database.types'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
-import type { ColorMode, PaperSize, PrintPreferences, SidesMode } from '@/lib/types'
+import type {
+  ColorMode,
+  PaperSize,
+  PrintDocument,
+  PrintPreferences,
+  SidesMode,
+} from '@/lib/types'
 
+const MAX_FILES_PER_ORDER = 10
 const MAX_FILE_BYTES = 50 * 1024 * 1024
+const MAX_TOTAL_ORDER_BYTES = 100 * 1024 * 1024
 const SMS_OTP_ENABLED = process.env.NEXT_PUBLIC_SMS_OTP_ENABLED === 'true'
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -25,6 +38,16 @@ const MIME_BY_EXT: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
+}
+
+interface ParsedUploadFile {
+  name: string
+  size: number
+  sizeKb: number
+  ext: string
+  mimeType: string
+  buffer: Buffer
+  pages: number
 }
 
 export async function POST(request: NextRequest) {
@@ -40,8 +63,18 @@ export async function POST(request: NextRequest) {
   const customerName = String(formData.get('customerName') ?? '').trim()
   const customerPhone = normalizePhone(String(formData.get('customerPhone') ?? ''))
   const prefsRaw = String(formData.get('preferences') ?? '{}')
-  const fileEntry = formData.get('file')
-  const vaultDocumentId = String(formData.get('vaultDocumentId') ?? '').trim()
+  const pageCountsRaw = String(formData.get('pageCounts') ?? '[]')
+
+  const multiEntries = formData
+    .getAll('files')
+    .filter((entry): entry is File => entry instanceof File && entry.size > 0)
+  const singleEntry = formData.get('file')
+  const uploadedFiles =
+    multiEntries.length > 0
+      ? multiEntries
+      : singleEntry instanceof File && singleEntry.size > 0
+        ? [singleEntry]
+        : []
 
   if (customerName.length < 2) {
     return NextResponse.json({ error: 'Please enter your full name.' }, { status: 400 })
@@ -65,29 +98,42 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  if (!vaultDocumentId) {
-    if (!(fileEntry instanceof File) || fileEntry.size <= 0) {
-      return NextResponse.json(
-        { error: 'Please upload a valid document file before submitting.' },
-        { status: 400 },
-      )
-    }
-    if (!isSupportedFile(fileEntry.name)) {
-      return NextResponse.json(
-        { error: 'Unsupported file type. Upload a PDF, DOC, DOCX, JPG, or PNG.' },
-        { status: 400 },
-      )
-    }
-    if (fileEntry.size > MAX_FILE_BYTES) {
-      return NextResponse.json(
-        { error: 'File exceeds the 50 MB size limit.' },
-        { status: 400 },
-      )
-    }
-  } else if (!existingSession) {
+  if (uploadedFiles.length === 0) {
     return NextResponse.json(
-      { error: 'Please sign in to reuse a document from your vault.' },
-      { status: 401 },
+      { error: 'Please upload at least one valid document file before submitting.' },
+      { status: 400 },
+    )
+  }
+  if (uploadedFiles.length > MAX_FILES_PER_ORDER) {
+    return NextResponse.json(
+      { error: `You can upload at most ${MAX_FILES_PER_ORDER} files per order.` },
+      { status: 400 },
+    )
+  }
+
+  let totalBytes = 0
+  for (const file of uploadedFiles) {
+    if (!isSupportedFile(file.name)) {
+      return NextResponse.json(
+        {
+          error: `Unsupported file type (${file.name}). Upload PDF, DOC, DOCX, JPG, or PNG files.`,
+        },
+        { status: 400 },
+      )
+    }
+    if (file.size > MAX_FILE_BYTES) {
+      return NextResponse.json(
+        { error: `${file.name} exceeds the 50 MB per-file limit.` },
+        { status: 400 },
+      )
+    }
+    totalBytes += file.size
+  }
+
+  if (totalBytes > MAX_TOTAL_ORDER_BYTES) {
+    return NextResponse.json(
+      { error: 'Combined file size for a single order cannot exceed 100 MB.' },
+      { status: 400 },
     )
   }
 
@@ -96,6 +142,16 @@ export async function POST(request: NextRequest) {
     parsedPrefs = JSON.parse(prefsRaw) as Partial<PrintPreferences>
   } catch {
     return NextResponse.json({ error: 'Invalid printing preferences.' }, { status: 400 })
+  }
+
+  let clientPageHints: number[] = []
+  try {
+    const rawHints = JSON.parse(pageCountsRaw)
+    if (Array.isArray(rawHints)) {
+      clientPageHints = rawHints.map((n) => Math.max(1, Math.round(Number(n) || 1)))
+    }
+  } catch {
+    clientPageHints = []
   }
 
   const admin = createSupabaseAdminClient()
@@ -130,66 +186,46 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  // Resolve file bytes & metadata (from direct upload or authorized vault document)
-  let fileName: string
-  let fileSize: number
-  let mimeType: string
-  let fileBuffer: Buffer
-  let totalPages: number
+  const fallbackSingleCount = Math.max(1, Number(formData.get('pageCount') ?? 1) || 1)
+  const parsedFiles: ParsedUploadFile[] = []
 
-  if (vaultDocumentId && existingSession) {
-    const { data: vDoc } = await admin
-      .from('customer_documents')
-      .select('storage_path, original_filename, file_size, mime_type, page_count')
-      .eq('id', vaultDocumentId)
-      .eq('customer_id', existingSession.customerId)
-      .maybeSingle()
+  for (let i = 0; i < uploadedFiles.length; i += 1) {
+    const uploaded = uploadedFiles[i]
+    const ext = fileExtension(uploaded.name)
+    const sizeKb = Math.max(1, Math.round(uploaded.size / 1024))
+    const mimeType = uploaded.type || MIME_BY_EXT[ext] || 'application/octet-stream'
+    const buffer = Buffer.from(await uploaded.arrayBuffer())
 
-    if (!vDoc) {
-      return NextResponse.json(
-        { error: 'Selected Document Vault file was not found.' },
-        { status: 404 },
-      )
-    }
+    let pages =
+      clientPageHints[i] ??
+      (uploadedFiles.length === 1
+        ? fallbackSingleCount
+        : estimatePages(uploaded.name, sizeKb))
 
-    const { data: dlData, error: dlErr } = await admin.storage
-      .from('customer-vault')
-      .download(vDoc.storage_path)
-    if (dlErr || !dlData) {
-      return NextResponse.json(
-        { error: dlErr?.message || 'Unable to load Document Vault file.' },
-        { status: 500 },
-      )
-    }
-
-    fileName = vDoc.original_filename
-    fileSize = vDoc.file_size
-    mimeType = vDoc.mime_type
-    totalPages = vDoc.page_count
-    fileBuffer = Buffer.from(await dlData.arrayBuffer())
-  } else {
-    const uploaded = fileEntry as File
-    fileName = uploaded.name
-    fileSize = uploaded.size
-    const ext = fileExtension(fileName)
-    mimeType = uploaded.type || MIME_BY_EXT[ext] || 'application/octet-stream'
-    fileBuffer = Buffer.from(await uploaded.arrayBuffer())
-    totalPages = Math.max(1, Number(formData.get('pageCount') ?? 1) || 1)
-
-    if (isImageFile(fileName)) {
-      totalPages = 1
+    if (isImageFile(uploaded.name)) {
+      pages = 1
     } else if (ext === 'pdf') {
       try {
-        const pdf = await PDFDocument.load(fileBuffer, { ignoreEncryption: true })
+        const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true })
         const count = pdf.getPageCount()
-        if (count > 0) totalPages = count
+        if (count > 0) pages = count
       } catch {
-        // fallback
+        // retain fallback
       }
     }
+
+    parsedFiles.push({
+      name: uploaded.name,
+      size: uploaded.size,
+      sizeKb,
+      ext,
+      mimeType,
+      buffer,
+      pages,
+    })
   }
 
-  const ext = fileExtension(fileName)
+  const totalPages = parsedFiles.reduce((sum, f) => sum + f.pages, 0)
   const color: ColorMode = parsedPrefs.color === 'color' ? 'color' : 'bw'
   const sides: SidesMode = parsedPrefs.sides === 'double' ? 'double' : 'single'
   const paper: PaperSize =
@@ -205,7 +241,7 @@ export async function POST(request: NextRequest) {
 
   if (selectedPages <= 0) {
     return NextResponse.json(
-      { error: 'Invalid custom page range for this document.' },
+      { error: 'Invalid custom page range for the uploaded documents.' },
       { status: 400 },
     )
   }
@@ -336,43 +372,79 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const storagePath = `${shop.id}/${orderRow.id}/${crypto.randomUUID()}.${ext || 'bin'}`
-  const { error: uploadErr } = await admin.storage
-    .from('order-documents')
-    .upload(storagePath, fileBuffer, {
-      contentType: mimeType,
-      upsert: false,
-    })
+  const uploadedPaths: string[] = []
+  const docInserts: {
+    order_id: string
+    shop_id: string
+    storage_path: string
+    original_filename: string
+    file_size: number
+    mime_type: string
+    page_count: number
+    deletion_status: 'active'
+  }[] = []
 
-  if (uploadErr) {
-    await admin.from('orders').delete().eq('id', orderRow.id)
-    return NextResponse.json(
-      { error: `Failed to store document: ${uploadErr.message}` },
-      { status: 500 },
-    )
-  }
+  for (const file of parsedFiles) {
+    const storagePath = `${shop.id}/${orderRow.id}/${crypto.randomUUID()}.${file.ext || 'bin'}`
+    const { error: uploadErr } = await admin.storage
+      .from('order-documents')
+      .upload(storagePath, file.buffer, {
+        contentType: file.mimeType,
+        upsert: false,
+      })
 
-  const sizeKb = Math.max(1, Math.round(fileSize / 1024))
-  await Promise.all([
-    admin.from('order_documents').insert({
+    if (uploadErr) {
+      if (uploadedPaths.length > 0) {
+        await admin.storage.from('order-documents').remove(uploadedPaths)
+      }
+      await admin.from('orders').delete().eq('id', orderRow.id)
+      return NextResponse.json(
+        { error: `Failed to store ${file.name}: ${uploadErr.message}` },
+        { status: 500 },
+      )
+    }
+
+    uploadedPaths.push(storagePath)
+    docInserts.push({
       order_id: orderRow.id,
       shop_id: shop.id,
       storage_path: storagePath,
-      original_filename: fileName,
-      file_size: fileSize,
-      mime_type: mimeType,
-      page_count: totalPages,
+      original_filename: file.name,
+      file_size: file.size,
+      mime_type: file.mimeType,
+      page_count: file.pages,
       deletion_status: 'active',
-    }),
+    })
+  }
+
+  const { data: insertedDocs } = await admin
+    .from('order_documents')
+    .insert(docInserts)
+    .select('id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
+
+  const summaryName =
+    parsedFiles.length > 1
+      ? `${parsedFiles[0].name} (+${parsedFiles.length - 1} more)`
+      : parsedFiles[0].name
+  const totalSizeKb = parsedFiles.reduce((sum, f) => sum + f.sizeKb, 0)
+
+  await Promise.all([
     admin.from('order_items').insert({
       order_id: orderRow.id,
       shop_id: shop.id,
       item_type: 'print_job',
-      description: `${fileName} (${selectedPages}p × ${copies})`,
+      description: `${summaryName} (${selectedPages}p × ${copies})`,
       quantity: copies,
       unit_price: breakdown.ratePerSheet,
       total_price: breakdown.total,
-      metadata: { color, sides, paper, staple, collate } as unknown as Json,
+      metadata: {
+        color,
+        sides,
+        paper,
+        staple,
+        collate,
+        fileCount: parsedFiles.length,
+      } as unknown as Json,
     }),
     admin.from('order_status_history').insert({
       order_id: orderRow.id,
@@ -380,7 +452,9 @@ export async function POST(request: NextRequest) {
       from_status: null,
       to_status: 'new',
       changed_by: authUserId,
-      note: 'Order submitted via public QR page',
+      note: `Order submitted via public QR page (${parsedFiles.length} ${
+        parsedFiles.length === 1 ? 'file' : 'files'
+      })`,
     }),
     admin.from('notifications').insert({
       shop_id: shop.id,
@@ -388,9 +462,18 @@ export async function POST(request: NextRequest) {
       audience: 'shop_owner',
       channel: 'in_app',
       title: `New order ${orderRow.order_number}`,
-      body: `${customerName} uploaded ${fileName} (${selectedPages} pages, ${copies} copies)`,
+      body: `${customerName} uploaded ${summaryName} (${selectedPages} pages, ${copies} copies)`,
     }),
   ])
+
+  const responseDocuments: PrintDocument[] = (insertedDocs ?? []).map((d) => ({
+    id: d.id,
+    name: d.original_filename,
+    sizeKb: Math.max(1, Math.round(d.file_size / 1024)),
+    pages: d.page_count,
+    deletedAt: d.deleted_at,
+    deletionScheduledAt: d.deletion_scheduled_at,
+  }))
 
   const response = NextResponse.json(
     {
@@ -400,10 +483,12 @@ export async function POST(request: NextRequest) {
         customerName: orderRow.customer_name,
         customerPhone: orderRow.customer_phone,
         document: {
-          name: fileName,
-          sizeKb,
+          id: responseDocuments[0]?.id,
+          name: summaryName,
+          sizeKb: totalSizeKb,
           pages: totalPages,
         },
+        documents: responseDocuments,
         preferences: {
           color,
           sides,

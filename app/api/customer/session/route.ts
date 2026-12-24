@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
     orderIds.length > 0
       ? await admin
           .from('order_documents')
-          .select('order_id, original_filename, file_size, page_count')
+          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
           .in('order_id', orderIds)
       : { data: [] }
 
@@ -171,7 +171,7 @@ export async function POST(request: NextRequest) {
     orderIds.length > 0
       ? await admin
           .from('order_documents')
-          .select('order_id, original_filename, file_size, page_count')
+          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
           .in('order_id', orderIds)
       : { data: [] }
 

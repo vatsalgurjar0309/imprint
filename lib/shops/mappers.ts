@@ -1,16 +1,27 @@
 import type { Database } from '@/lib/supabase/database.types'
 import { DEFAULT_PRICING } from '@/lib/pricing'
-import type { Order, OrderStatus, PriceBreakdown, Pricing, ShopSettings } from '@/lib/types'
+import type {
+  Order,
+  OrderStatus,
+  PriceBreakdown,
+  Pricing,
+  PrintDocument,
+  RetentionDays,
+  ShopSettings,
+} from '@/lib/types'
 
 type OrderRow = Database['public']['Tables']['orders']['Row']
 type PricingRow = Database['public']['Tables']['shop_pricing']['Row']
 type SettingsRow = Database['public']['Tables']['shop_settings']['Row']
 
 export interface OrderDocumentSummary {
+  id?: string
   order_id: string
   original_filename: string
   file_size: number
   page_count: number
+  deleted_at?: string | null
+  deletion_scheduled_at?: string | null
 }
 
 export function mapPricingRow(row: PricingRow | null): Pricing {
@@ -32,7 +43,7 @@ export function mapSettingsRow(row: SettingsRow | null): ShopSettings {
   return {
     acceptingOrders: row?.accepting_orders ?? true,
     stapleSupported: row?.staple_supported ?? true,
-    retentionDays: (row?.retention_days ?? 7) as 0 | 1 | 3 | 5 | 7,
+    retentionDays: (row?.retention_days ?? 7) as RetentionDays,
   }
 }
 
@@ -40,15 +51,34 @@ export function mapOrderRows(
   orderRows: OrderRow[],
   docRows: OrderDocumentSummary[],
 ): Order[] {
-  const docByOrderId = new Map<string, OrderDocumentSummary>()
+  const docsByOrderId = new Map<string, OrderDocumentSummary[]>()
   for (const doc of docRows) {
-    if (!docByOrderId.has(doc.order_id)) {
-      docByOrderId.set(doc.order_id, doc)
+    const existing = docsByOrderId.get(doc.order_id)
+    if (existing) {
+      existing.push(doc)
+    } else {
+      docsByOrderId.set(doc.order_id, [doc])
     }
   }
 
   return orderRows.map((row) => {
-    const firstDoc = docByOrderId.get(row.id)
+    const docs = docsByOrderId.get(row.id) ?? []
+    const mappedDocs: PrintDocument[] = docs.map((d) => ({
+      id: d.id,
+      name: d.original_filename,
+      sizeKb: Math.max(1, Math.round(d.file_size / 1024)),
+      pages: d.page_count,
+      deletedAt: d.deleted_at ?? null,
+      deletionScheduledAt: d.deletion_scheduled_at ?? null,
+    }))
+
+    const firstDoc = mappedDocs[0]
+    const totalSizeKb = mappedDocs.reduce((sum, d) => sum + d.sizeKb, 0)
+    const summaryName =
+      mappedDocs.length > 1
+        ? `${firstDoc.name} (+${mappedDocs.length - 1} more)`
+        : (firstDoc?.name ?? 'Document')
+
     const rawBreakdown = (row.price_breakdown ?? {}) as Partial<PriceBreakdown>
 
     return {
@@ -57,12 +87,17 @@ export function mapOrderRows(
       customerName: row.customer_name,
       customerPhone: row.customer_phone,
       document: {
-        name: firstDoc?.original_filename ?? 'Document',
-        sizeKb: firstDoc?.file_size
-          ? Math.max(1, Math.round(firstDoc.file_size / 1024))
-          : 1,
-        pages: firstDoc?.page_count ?? row.total_pages,
+        id: firstDoc?.id,
+        name: summaryName,
+        sizeKb: Math.max(1, totalSizeKb || 1),
+        pages: row.total_pages,
+        deletedAt:
+          mappedDocs.length > 0 && mappedDocs.every((d) => Boolean(d.deletedAt))
+            ? mappedDocs[0]?.deletedAt ?? null
+            : null,
+        deletionScheduledAt: firstDoc?.deletionScheduledAt ?? null,
       },
+      documents: mappedDocs,
       preferences: {
         color: row.printing_type,
         sides: row.printing_sides,

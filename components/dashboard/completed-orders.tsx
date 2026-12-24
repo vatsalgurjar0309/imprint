@@ -6,6 +6,7 @@ import {
   Eye,
   IndianRupee,
   Search,
+  Trash2,
   XCircle,
 } from 'lucide-react'
 import { OrderDetailsDialog } from '@/components/order-details-dialog'
@@ -21,7 +22,7 @@ import { cn } from '@/lib/utils'
 type ListView = 'completed' | 'rejected'
 
 export function CompletedOrders() {
-  const { orders, setPayment } = useStore()
+  const { orders, setPayment, ownerMode, refreshOrders } = useStore()
   const [view, setView] = useState<ListView>('completed')
   const [search, setSearch] = useState('')
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentStatus>('all')
@@ -57,6 +58,25 @@ export function CompletedOrders() {
   function handleMarkPaid(order: Order) {
     setPayment(order.id, 'paid')
     setFeedback(`Payment for order ${order.id} marked as paid.`)
+  }
+
+  async function handleDeleteOrderFiles(order: Order) {
+    try {
+      const res = await fetch('/api/owner/documents/purge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'order', orderNumber: order.id }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setFeedback(json.error || `Could not delete files for ${order.id}.`)
+        return
+      }
+      setFeedback(`Files for order ${order.id} permanently deleted.`)
+      await refreshOrders()
+    } catch {
+      setFeedback(`Network error while deleting files for ${order.id}.`)
+    }
   }
 
   function clearFilters() {
@@ -233,6 +253,19 @@ export function CompletedOrders() {
                               <span className="hidden sm:inline">Mark Paid</span>
                             </Button>
                           ) : null}
+                          {ownerMode && !order.document.deletedAt ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              title="Delete files permanently"
+                              aria-label={`Delete files permanently for ${order.id}`}
+                              onClick={() => void handleDeleteOrderFiles(order)}
+                              className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
+                            >
+                              <Trash2 className="size-4" aria-hidden="true" />
+                            </Button>
+                          ) : null}
                           <Button
                             type="button"
                             variant="ghost"
@@ -313,6 +346,8 @@ export function CompletedOrders() {
       <OrderDetailsDialog
         order={selectedOrder}
         open={!!selectedOrder}
+        allowPermanentDelete={ownerMode}
+        onFilesDeleted={() => void refreshOrders()}
         onOpenChange={(open) => {
           if (!open) setSelectedOrder(null)
         }}

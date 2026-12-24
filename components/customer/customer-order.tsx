@@ -26,7 +26,7 @@ import { OrderConfirmation } from '@/components/customer/confirmation'
 import { OrderSummary } from '@/components/customer/order-summary'
 import { PreferencesStep } from '@/components/customer/preferences-step'
 import { StepCard, type StepState } from '@/components/customer/step-card'
-import { UploadStep } from '@/components/customer/upload-step'
+import { UploadStep, type UploadedFileItem } from '@/components/customer/upload-step'
 import { OrderTimeline } from '@/components/order-timeline'
 import { ErrorText, Panel, PanelHeader } from '@/components/section'
 import { StatusBadge } from '@/components/status-badge'
@@ -47,7 +47,6 @@ import type {
   PreferenceDraft,
   PrintDocument,
   PrintPreferences,
-  VaultDocument,
 } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
@@ -74,11 +73,9 @@ export interface SignedInCustomer {
 export function CustomerOrder({
   initialCustomer = null,
   initialShopOrders = [],
-  prefillVaultDoc = null,
 }: {
   initialCustomer?: SignedInCustomer | null
   initialShopOrders?: Order[]
-  prefillVaultDoc?: VaultDocument | null
 }) {
   const { shop, pricing, settings } = useStore()
 
@@ -104,26 +101,25 @@ export function CustomerOrder({
   const [otpVerified, setOtpVerified] = useState(Boolean(initialCustomer?.phoneVerified))
   const [otpMessage, setOtpMessage] = useState('')
 
-  // Order document & preferences state
-  const [vaultDocId, setVaultDocId] = useState<string | null>(prefillVaultDoc?.id ?? null)
-  const [document, setDocument] = useState<PrintDocument | null>(() =>
-    prefillVaultDoc
-      ? {
-          name: prefillVaultDoc.name,
-          sizeKb: prefillVaultDoc.sizeKb,
-          pages: prefillVaultDoc.pages,
-        }
-      : null,
-  )
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null)
-  const [sourceLabel, setSourceLabel] = useState<string | null>(
-    prefillVaultDoc ? 'Loaded from your Document Vault' : null,
-  )
+  // Multi-file order documents & preferences state
+  const [uploadedItems, setUploadedItems] = useState<UploadedFileItem[]>([])
   const [draft, setDraft] = useState<PreferenceDraft>(DEFAULT_DRAFT)
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null)
+
+  const document: PrintDocument | null =
+    uploadedItems.length > 0
+      ? {
+          name:
+            uploadedItems.length > 1
+              ? `${uploadedItems[0].doc.name} (+${uploadedItems.length - 1} more)`
+              : uploadedItems[0].doc.name,
+          sizeKb: uploadedItems.reduce((sum, item) => sum + item.doc.sizeKb, 0),
+          pages: uploadedItems.reduce((sum, item) => sum + item.doc.pages, 0),
+        }
+      : null
 
   const selectedPages = document
     ? draft.pageSelection === 'all'
@@ -156,7 +152,7 @@ export function CustomerOrder({
 
   const rangeInvalid =
     !!document && draft.pageSelection === 'custom' && selectedPages === 0
-  const hasDocReady = !!document && (!!uploadedFile || !!vaultDocId)
+  const hasDocReady = uploadedItems.length > 0
 
   const currentStep = !hasDocReady ? 1 : rangeInvalid ? 2 : 4
 
@@ -170,18 +166,15 @@ export function CustomerOrder({
     setDraft((current) => ({ ...current, ...patch }))
   }
 
-  function handleDocumentChange(next: PrintDocument | null, file: File | null) {
-    setDocument(next)
-    setUploadedFile(file)
-    setVaultDocId(null)
-    setSourceLabel(null)
+  function handleDocumentsChange(nextItems: UploadedFileItem[]) {
+    setUploadedItems(nextItems)
     setSubmitError('')
     setDraft((current) => ({
       ...current,
       pageSelection: 'all',
       pageRange: '',
-      collate: next ? current.collate : false,
-      staple: next ? current.staple : false,
+      collate: nextItems.length > 0 ? current.collate : false,
+      staple: nextItems.length > 0 ? current.staple : false,
     }))
   }
 
@@ -330,16 +323,17 @@ export function CustomerOrder({
     setSubmitting(true)
     try {
       const formData = new FormData()
-      if (uploadedFile) {
-        formData.append('file', uploadedFile)
-      } else if (vaultDocId) {
-        formData.append('vaultDocumentId', vaultDocId)
+      for (const item of uploadedItems) {
+        formData.append('files', item.file)
       }
       formData.append('shopId', shop.id)
       formData.append('shopSlug', shop.slug)
       formData.append('customerName', customer.name)
       formData.append('customerPhone', customer.phone)
-      formData.append('pageCount', String(document.pages))
+      formData.append(
+        'pageCounts',
+        JSON.stringify(uploadedItems.map((item) => item.doc.pages)),
+      )
       formData.append('preferences', JSON.stringify(preferences))
 
       const res = await fetch('/api/orders', {
@@ -366,10 +360,7 @@ export function CustomerOrder({
 
   function handleNewOrder() {
     setSubmittedOrder(null)
-    setDocument(null)
-    setUploadedFile(null)
-    setVaultDocId(null)
-    setSourceLabel(null)
+    setUploadedItems([])
     setDraft(DEFAULT_DRAFT)
     setAttempted(false)
     setSubmitError('')
@@ -743,14 +734,12 @@ export function CustomerOrder({
                   <StepCard
                     step={1}
                     title="Upload Documents"
-                    description="Add the document you want to print."
+                    description="Add one or more documents you want to print."
                     state={stateFor(1)}
                   >
                     <UploadStep
-                      document={document}
-                      file={uploadedFile}
-                      sourceLabel={sourceLabel}
-                      onChange={handleDocumentChange}
+                      items={uploadedItems}
+                      onChange={handleDocumentsChange}
                     />
                   </StepCard>
 
@@ -777,6 +766,7 @@ export function CustomerOrder({
                   >
                     <OrderSummary
                       document={document}
+                      documents={uploadedItems.map((i) => i.doc)}
                       preferences={preferences}
                       breakdown={breakdown}
                       pricing={pricing}

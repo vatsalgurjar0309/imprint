@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { normalizePhone } from '@/lib/format'
+import { mapOrderRows } from '@/lib/shops/mappers'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
-import type { OrderStatus, PriceBreakdown } from '@/lib/types'
 
 /**
  * Public order tracking lookup requiring BOTH order ID and matching 10-digit mobile number.
@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const [{ data: shopRow }, { data: docRow }] = await Promise.all([
+  const [{ data: shopRow }, { data: docRows }] = await Promise.all([
     admin
       .from('shops')
       .select('id, name, slug, address, city, state, pincode, contact_number, operating_hours')
@@ -43,58 +43,14 @@ export async function GET(request: NextRequest) {
       .maybeSingle(),
     admin
       .from('order_documents')
-      .select('original_filename, file_size, page_count')
-      .eq('order_id', orderRow.id)
-      .limit(1)
-      .maybeSingle(),
+      .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
+      .eq('order_id', orderRow.id),
   ])
 
-  const rawBreakdown = (orderRow.price_breakdown ?? {}) as Partial<PriceBreakdown>
+  const [mappedOrder] = mapOrderRows([orderRow], docRows ?? [])
 
   return NextResponse.json({
-    order: {
-      id: orderRow.order_number,
-      shopId: orderRow.shop_id,
-      customerName: orderRow.customer_name,
-      customerPhone: orderRow.customer_phone,
-      document: {
-        name: docRow?.original_filename ?? 'Uploaded document',
-        sizeKb: docRow?.file_size ? Math.max(1, Math.round(docRow.file_size / 1024)) : 1,
-        pages: docRow?.page_count ?? orderRow.total_pages,
-      },
-      preferences: {
-        color: orderRow.printing_type,
-        sides: orderRow.printing_sides,
-        paper: orderRow.paper_size,
-        copies: orderRow.copies,
-        pageSelection: orderRow.page_selection,
-        pageRange: orderRow.page_range,
-        selectedPages: orderRow.selected_pages,
-        collate: orderRow.collate_pages,
-        staple: orderRow.staple,
-      },
-      breakdown: {
-        ratePerSheet: Number(rawBreakdown.ratePerSheet ?? 0),
-        paperRate: Number(rawBreakdown.paperRate ?? 0),
-        sheetsPerCopy: Number(rawBreakdown.sheetsPerCopy ?? orderRow.selected_pages),
-        sheetsTotal: Number(rawBreakdown.sheetsTotal ?? orderRow.selected_pages * orderRow.copies),
-        printCost: Number(rawBreakdown.printCost ?? orderRow.estimated_amount),
-        paperCost: Number(rawBreakdown.paperCost ?? 0),
-        stapleCost: Number(rawBreakdown.stapleCost ?? 0),
-        serviceCharge: Number(rawBreakdown.serviceCharge ?? 0),
-        total: Number(orderRow.final_amount ?? orderRow.estimated_amount),
-      },
-      amount: Number(orderRow.final_amount ?? orderRow.estimated_amount),
-      status: (orderRow.status === 'cancelled' ? 'rejected' : orderRow.status) as OrderStatus,
-      payment: orderRow.payment_status === 'paid' ? 'paid' : 'unpaid',
-      priority: orderRow.priority,
-      machine: orderRow.machine_name,
-      createdAt: new Date(orderRow.created_at).getTime(),
-      acceptedAt: orderRow.accepted_at ? new Date(orderRow.accepted_at).getTime() : undefined,
-      completedAt: orderRow.completed_at ? new Date(orderRow.completed_at).getTime() : undefined,
-      rejectedAt: orderRow.rejected_at ? new Date(orderRow.rejected_at).getTime() : undefined,
-      rejectionReason: orderRow.rejection_reason ?? undefined,
-    },
+    order: mappedOrder,
     shop: shopRow
       ? {
           id: shopRow.id,

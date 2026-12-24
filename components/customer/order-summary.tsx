@@ -11,6 +11,7 @@ import type {
 
 interface OrderSummaryProps {
   document: PrintDocument | null
+  documents?: PrintDocument[]
   preferences: PrintPreferences
   breakdown: PriceBreakdown | null
   pricing: Pricing
@@ -49,6 +50,7 @@ function BreakdownRow({
 
 export function OrderSummary({
   document,
+  documents,
   preferences,
   breakdown,
   pricing,
@@ -56,11 +58,12 @@ export function OrderSummary({
   if (!document || !breakdown) {
     return (
       <p className="rounded-lg border border-dashed border-border bg-muted/40 px-4 py-5 text-sm text-muted-foreground">
-        Upload a document to see your order summary and estimated price.
+        Upload at least one document to see your order summary and estimated price.
       </p>
     )
   }
 
+  const fileList = documents && documents.length > 0 ? documents : [document]
   const extras: string[] = []
   if (preferences.staple) extras.push('Stapled')
   if (preferences.collate && preferences.copies > 1) extras.push('Collated')
@@ -68,12 +71,35 @@ export function OrderSummary({
   const pagesLabel =
     preferences.pageSelection === 'custom'
       ? `${preferences.selectedPages} of ${document.pages} pages (${preferences.pageRange})`
-      : `${document.pages} ${document.pages === 1 ? 'page' : 'pages'}`
+      : `${document.pages} ${document.pages === 1 ? 'page' : 'pages'}${
+          fileList.length > 1 ? ` across ${fileList.length} files` : ''
+        }`
 
   return (
     <div className="rounded-lg border border-border bg-muted/30">
       <dl className="divide-y divide-border px-4 py-2">
-        <Row label="Document" value={document.name} />
+        {fileList.length > 1 ? (
+          <div className="flex flex-col gap-1.5 py-2">
+            <dt className="text-sm text-muted-foreground">
+              Documents ({fileList.length} files)
+            </dt>
+            <dd className="flex flex-col gap-1">
+              {fileList.map((f, idx) => (
+                <div
+                  key={f.id ?? `${f.name}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
+                >
+                  <span className="truncate">{f.name}</span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {f.pages} {f.pages === 1 ? 'page' : 'pages'}
+                  </span>
+                </div>
+              ))}
+            </dd>
+          </div>
+        ) : (
+          <Row label="Document" value={document.name} />
+        )}
         <Row label="Total pages" value={pagesLabel} />
         <Row
           label="Number of copies"

@@ -37,7 +37,7 @@ const REJECT_REASONS = [
 ]
 
 export function NewOrders() {
-  const { orders, now, acceptOrder, rejectOrder, isRefreshing, refreshOrders } = useStore()
+  const { shop, orders, now, acceptOrder, rejectOrder, isRefreshing, refreshOrders } = useStore()
   const [feedback, setFeedback] = useState('')
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null)
   const [rejectTarget, setRejectTarget] = useState<Order | null>(null)
@@ -134,7 +134,7 @@ export function NewOrders() {
             description="When a customer submits an order from your QR ordering page, it will appear here for approval."
             action={
               <Link
-                href="/shop/sharma-digital-press"
+                href={`/shop/${shop.slug}`}
                 className={cn(buttonVariants({ variant: 'outline' }), 'h-9 px-3.5')}
               >
                 Open customer ordering page
@@ -253,6 +253,7 @@ export function NewOrders() {
         }}
         orderId={previewOrder?.id}
         document={previewOrder?.document ?? null}
+        documents={previewOrder?.documents}
         preferences={previewOrder?.preferences}
         customerName={previewOrder?.customerName}
       />
