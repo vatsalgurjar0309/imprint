@@ -30,9 +30,46 @@ export function mockDocumentFromFile(file: { name: string; size: number }): Prin
   }
 }
 
+const FULL_PDF_PARSE_LIMIT_BYTES = 3 * 1024 * 1024
+
 /**
- * Extracts real page counts for PDFs (via pdf-lib) and images (1 page),
- * falling back to deterministic size estimation for DOC/DOCX or encrypted PDFs.
+ * Fast header/trailer byte scan for PDFs larger than 3 MB so uploading starts
+ * immediately without loading multi-megabyte buffers into pdf-lib.
+ */
+async function fastPdfPageCount(file: File): Promise<number | null> {
+  const sliceBytes = 512 * 1024
+  const decoder = new TextDecoder('latin1')
+  const chunks: string[] = [
+    decoder.decode(await file.slice(0, Math.min(file.size, sliceBytes)).arrayBuffer()),
+  ]
+  if (file.size > sliceBytes) {
+    chunks.push(
+      decoder.decode(
+        await file.slice(Math.max(sliceBytes, file.size - sliceBytes), file.size).arrayBuffer(),
+      ),
+    )
+  }
+
+  let bestCount = 0
+  const pagesDictRegex = /<<[\s\S]{0,2000}?\/Type\s*\/Pages\b[\s\S]{0,2000}?>>/g
+  for (const text of chunks) {
+    let match: RegExpExecArray | null
+    while ((match = pagesDictRegex.exec(text)) !== null) {
+      const countMatch = /\/Count\s+(\d+)/.exec(match[0])
+      if (countMatch) {
+        const parsed = Number.parseInt(countMatch[1], 10)
+        if (Number.isFinite(parsed) && parsed > bestCount && parsed < 50000) {
+          bestCount = parsed
+        }
+      }
+    }
+  }
+  return bestCount > 0 ? bestCount : null
+}
+
+/**
+ * Extracts real page counts for PDFs (via fast slice scan for large PDFs or
+ * pdf-lib for <= 3 MB) and images (1 page), falling back cleanly.
  */
 export async function parseDocumentFromFile(file: File): Promise<PrintDocument> {
   const sizeKb = Math.max(1, Math.round(file.size / 1024))
@@ -44,11 +81,18 @@ export async function parseDocumentFromFile(file: File): Promise<PrintDocument> 
 
   if (ext === 'pdf') {
     try {
-      const buffer = await file.arrayBuffer()
-      const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true })
-      const count = pdf.getPageCount()
-      if (count > 0) {
-        return { name: file.name, sizeKb, pages: count }
+      if (file.size > FULL_PDF_PARSE_LIMIT_BYTES) {
+        const fastCount = await fastPdfPageCount(file)
+        if (fastCount && fastCount > 0) {
+          return { name: file.name, sizeKb, pages: fastCount }
+        }
+      } else {
+        const buffer = await file.arrayBuffer()
+        const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true })
+        const count = pdf.getPageCount()
+        if (count > 0) {
+          return { name: file.name, sizeKb, pages: count }
+        }
       }
     } catch {
       // Fall through to size-based fallback if PDF header is unreadable

@@ -99,6 +99,52 @@ function requestBrowserLocation(): Promise<{ lat: number; lng: number } | null> 
   })
 }
 
+function uploadFileWithProgress(
+  signedUrl: string,
+  file: File,
+  onProgress: (percent: number) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', signedUrl, true)
+    xhr.setRequestHeader(
+      'Content-Type',
+      file.type || 'application/octet-stream',
+    )
+    xhr.setRequestHeader('cache-control', 'max-age=3600')
+    xhr.setRequestHeader('x-upsert', 'false')
+
+    let lastPct = -1
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return
+      const pct = Math.min(99, Math.round((event.loaded / event.total) * 100))
+      if (pct >= lastPct + 2 || pct === 99) {
+        lastPct = pct
+        onProgress(pct)
+      }
+    }
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100)
+        resolve()
+      } else {
+        reject(
+          new Error(
+            xhr.responseText || `Upload failed (${xhr.status}) for ${file.name}`,
+          ),
+        )
+      }
+    }
+
+    xhr.onerror = () => {
+      reject(new Error(`Network error uploading ${file.name}`))
+    }
+
+    xhr.send(file)
+  })
+}
+
 export function CustomerOrder({
   initialCustomer = null,
   initialShopOrders = [],
@@ -254,7 +300,12 @@ export function CustomerOrder({
       setUploadedItems((prev) =>
         prev.map((item) =>
           idsToMark.has(item.id)
-            ? { ...item, uploadStatus: 'uploading', uploadError: undefined }
+            ? {
+                ...item,
+                uploadStatus: 'uploading',
+                uploadProgress: 0,
+                uploadError: undefined,
+              }
             : item,
         ),
       )
@@ -297,24 +348,18 @@ export function CustomerOrder({
               if (!target?.signedUrl) {
                 throw new Error(`Missing upload URL for ${item.file.name}`)
               }
-              const putRes = await fetch(target.signedUrl, {
-                method: 'PUT',
-                headers: {
-                  'Content-Type': item.file.type || 'application/octet-stream',
-                  'cache-control': 'max-age=3600',
-                  'x-upsert': 'false',
-                },
-                body: item.file,
-              })
-              if (!putRes.ok) {
-                const errText = await putRes.text().catch(() => '')
-                throw new Error(
-                  errText || `Upload failed (${putRes.status}) for ${item.file.name}`,
+              await uploadFileWithProgress(target.signedUrl, item.file, (pct) => {
+                setUploadedItems((prev) =>
+                  prev.map((x) =>
+                    x.id === item.id ? { ...x, uploadProgress: pct } : x,
+                  ),
                 )
-              }
+              })
               setUploadedItems((prev) =>
                 prev.map((x) =>
-                  x.id === item.id ? { ...x, uploadStatus: 'ready' } : x,
+                  x.id === item.id
+                    ? { ...x, uploadStatus: 'ready', uploadProgress: 100 }
+                    : x,
                 ),
               )
               return {

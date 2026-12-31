@@ -29,6 +29,7 @@ export interface UploadedFileItem {
   doc: PrintDocument
   file: File
   uploadStatus?: 'idle' | 'uploading' | 'ready' | 'error'
+  uploadProgress?: number
   uploadError?: string
 }
 
@@ -176,9 +177,13 @@ export function UploadStep({
                           {item.doc.name}
                         </p>
                         {item.uploadStatus === 'uploading' ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-primary">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-primary tabular-nums">
                             <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                             Uploading
+                            {typeof item.uploadProgress === 'number' &&
+                            item.uploadProgress > 0
+                              ? ` ${item.uploadProgress}%`
+                              : '...'}
                           </span>
                         ) : item.uploadStatus === 'ready' ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">

@@ -130,6 +130,7 @@ export default async function ShopOrderingPage({
                 name: session.name,
                 phone: session.phone,
                 phoneVerified: session.phoneVerified,
+                presenceShopIds: session.presenceShopIds,
               }
             : null
         }
