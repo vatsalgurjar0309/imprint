@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
-import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 export async function GET(request: NextRequest) {
   const auth = await requireActiveShopApi()
@@ -15,9 +15,9 @@ export async function GET(request: NextRequest) {
   }
 
   const shopId = auth.ctx.membership.shopId
-  const admin = createSupabaseAdminClient()
+  const shopDb = await getShopDataClient(shopId)
 
-  const { data: orderRow } = await admin
+  const { data: orderRow } = await shopDb.client
     .from('orders')
     .select('id')
     .eq('shop_id', shopId)
@@ -28,7 +28,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Order not found for your shop.' }, { status: 404 })
   }
 
-  let docQuery = admin
+  let docQuery = shopDb.client
     .from('order_documents')
     .select('storage_path, original_filename, mime_type, deleted_at')
     .eq('order_id', orderRow.id)
@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const { data: signed, error: signErr } = await admin.storage
+  const { data: signed, error: signErr } = await shopDb.client.storage
     .from('order-documents')
     .createSignedUrl(docRow.storage_path, 300)
 

@@ -9,6 +9,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react'
+import { TwoStepDeleteDialog } from '@/components/dashboard/two-step-delete-dialog'
 import { OrderDetailsDialog } from '@/components/order-details-dialog'
 import { PaymentBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
@@ -27,6 +28,8 @@ export function CompletedOrders() {
   const [search, setSearch] = useState('')
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentStatus>('all')
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
+  const [deleteTargetOrder, setDeleteTargetOrder] = useState<Order | null>(null)
+  const [deletingOrderFiles, setDeletingOrderFiles] = useState(false)
   const [feedback, setFeedback] = useState('')
 
   const completedOrders = orders
@@ -60,22 +63,27 @@ export function CompletedOrders() {
     setFeedback(`Payment for order ${order.id} marked as paid.`)
   }
 
-  async function handleDeleteOrderFiles(order: Order) {
+  async function confirmDeleteOrderFiles() {
+    if (!deleteTargetOrder) return
+    setDeletingOrderFiles(true)
     try {
       const res = await fetch('/api/owner/documents/purge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'order', orderNumber: order.id }),
+        body: JSON.stringify({ mode: 'order', orderNumber: deleteTargetOrder.id }),
       })
       const json = await res.json()
       if (!res.ok) {
-        setFeedback(json.error || `Could not delete files for ${order.id}.`)
+        setFeedback(json.error || `Could not delete files for ${deleteTargetOrder.id}.`)
         return
       }
-      setFeedback(`Files for order ${order.id} permanently deleted.`)
+      setFeedback(`Files for order ${deleteTargetOrder.id} permanently deleted. Customer & billing records preserved.`)
+      setDeleteTargetOrder(null)
       await refreshOrders()
     } catch {
-      setFeedback(`Network error while deleting files for ${order.id}.`)
+      setFeedback(`Network error while deleting files for ${deleteTargetOrder.id}.`)
+    } finally {
+      setDeletingOrderFiles(false)
     }
   }
 
@@ -260,7 +268,7 @@ export function CompletedOrders() {
                               size="icon-sm"
                               title="Delete files permanently"
                               aria-label={`Delete files permanently for ${order.id}`}
-                              onClick={() => void handleDeleteOrderFiles(order)}
+                              onClick={() => setDeleteTargetOrder(order)}
                               className="text-muted-foreground hover:bg-danger-soft hover:text-destructive"
                             >
                               <Trash2 className="size-4" aria-hidden="true" />
@@ -351,6 +359,18 @@ export function CompletedOrders() {
         onOpenChange={(open) => {
           if (!open) setSelectedOrder(null)
         }}
+      />
+
+      <TwoStepDeleteDialog
+        open={!!deleteTargetOrder}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTargetOrder(null)
+        }}
+        title={`Delete files for order ${deleteTargetOrder?.id ?? ''}`}
+        description={`Delete uploaded customer files for ${deleteTargetOrder?.customerName ?? 'this customer'} (${deleteTargetOrder?.document.name ?? ''}).`}
+        confirmSummary={`All uploaded files for ${deleteTargetOrder?.id ?? ''} will be permanently erased from Supabase Storage. Customer details remain intact.`}
+        busy={deletingOrderFiles}
+        onConfirm={confirmDeleteOrderFiles}
       />
     </div>
   )

@@ -11,6 +11,7 @@ import {
   PackageCheck,
   Printer,
 } from 'lucide-react'
+import { PrintJobDialog } from '@/components/dashboard/print-job-dialog'
 import { OrderDetailsDialog } from '@/components/order-details-dialog'
 import { PriorityBadge, StatusBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
@@ -67,6 +68,7 @@ export function PrintingQueue() {
   const { orders, updateStatus, setMachine, togglePriority, refreshOrders } = useStore()
   const [filter, setFilter] = useState<QueueFilter>('all')
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
+  const [printOrder, setPrintOrder] = useState<Order | null>(null)
   const [feedback, setFeedback] = useState<{
     text: string
     actionHref?: string
@@ -298,6 +300,17 @@ export function PrintingQueue() {
 
                       <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-9 gap-1.5 px-3"
+                        onClick={() => setPrintOrder(order)}
+                      >
+                        <Printer className="size-3.5" aria-hidden="true" />
+                        Print
+                      </Button>
+
+                      <Button
+                        type="button"
                         className="h-9 gap-1.5 px-3.5"
                         onClick={() => advance(order)}
                       >
@@ -332,6 +345,15 @@ export function PrintingQueue() {
         onOpenChange={(open) => {
           if (!open) setSelectedOrder(null)
         }}
+      />
+
+      <PrintJobDialog
+        order={printOrder}
+        open={!!printOrder}
+        onOpenChange={(open) => {
+          if (!open) setPrintOrder(null)
+        }}
+        onStartPrinting={(orderId) => updateStatus(orderId, 'printing')}
       />
     </div>
   )

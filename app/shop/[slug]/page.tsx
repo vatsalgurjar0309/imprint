@@ -8,7 +8,7 @@ import { StoreProvider } from '@/components/store-provider'
 import { getCustomerSession } from '@/lib/auth/customer-session'
 import { mapOrderRows } from '@/lib/shops/mappers'
 import { getPublicShopBySlug } from '@/lib/shops/public'
-import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 import type { Order } from '@/lib/types'
 
 export const dynamic = 'force-dynamic'
@@ -98,19 +98,20 @@ export default async function ShopOrderingPage({
   let initialShopOrders: Order[] = []
 
   if (session) {
-    const admin = createSupabaseAdminClient()
-    const { data: orderRows } = await admin
+    const shopId = result.tenant.shop.id
+    const shopDb = await getShopDataClient(shopId)
+    const { data: orderRows } = await shopDb.client
       .from('orders')
       .select('*')
-      .eq('customer_id', session.customerId)
-      .eq('shop_id', result.tenant.shop.id)
+      .eq('shop_id', shopId)
+      .eq('customer_phone', session.phone)
       .order('created_at', { ascending: false })
       .limit(25)
 
     const orderIds = (orderRows ?? []).map((o) => o.id)
     const { data: docRows } =
       orderIds.length > 0
-        ? await admin
+        ? await shopDb.client
             .from('order_documents')
             .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
             .in('order_id', orderIds)

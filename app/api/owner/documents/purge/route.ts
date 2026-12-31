@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
 import { purgeShopOrderDocuments } from '@/lib/storage/cleanup'
-import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopStorageUsage } from '@/lib/storage/stats'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 /**
  * GET /api/owner/documents/purge
- * Returns active storage usage stats for the authenticated shop owner.
+ * Returns live DB + Storage usage stats for the authenticated shop owner's Supabase.
  */
 export async function GET() {
   const auth = await requireActiveShopApi()
@@ -13,65 +14,14 @@ export async function GET() {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
 
-  const shopId = auth.ctx.membership.shopId
-  const admin = createSupabaseAdminClient()
-  const nowMs = Date.now()
-
-  const [{ data: docs }, { data: orders }] = await Promise.all([
-    admin
-      .from('order_documents')
-      .select('id, order_id, file_size, deletion_scheduled_at')
-      .eq('shop_id', shopId)
-      .is('deleted_at', null),
-    admin
-      .from('orders')
-      .select('id, status')
-      .eq('shop_id', shopId),
-  ])
-
-  const statusByOrderId = new Map((orders ?? []).map((o) => [o.id, o.status]))
-
-  let activeFileCount = 0
-  let activeBytes = 0
-  let finishedFileCount = 0
-  let finishedBytes = 0
-  let expiredFileCount = 0
-  let expiredBytes = 0
-
-  for (const d of docs ?? []) {
-    const size = Number(d.file_size || 0)
-    activeFileCount += 1
-    activeBytes += size
-
-    const status = statusByOrderId.get(d.order_id)
-    if (status === 'completed' || status === 'rejected' || status === 'cancelled') {
-      finishedFileCount += 1
-      finishedBytes += size
-    }
-
-    if (
-      d.deletion_scheduled_at &&
-      new Date(d.deletion_scheduled_at).getTime() <= nowMs
-    ) {
-      expiredFileCount += 1
-      expiredBytes += size
-    }
-  }
-
-  return NextResponse.json({
-    activeFileCount,
-    activeBytes,
-    finishedFileCount,
-    finishedBytes,
-    expiredFileCount,
-    expiredBytes,
-  })
+  const stats = await getShopStorageUsage(auth.ctx.membership.shopId)
+  return NextResponse.json(stats)
 }
 
 /**
  * POST /api/owner/documents/purge
- * Permanently deletes stored customer files from Supabase Storage (`order-documents`)
- * for the authenticated shop owner's shop only.
+ * Permanently deletes stored customer files from the shop's `order-documents` bucket
+ * while keeping customer details and order billing records intact.
  */
 export async function POST(request: NextRequest) {
   const auth = await requireActiveShopApi()
@@ -92,11 +42,11 @@ export async function POST(request: NextRequest) {
   }
 
   const shopId = auth.ctx.membership.shopId
-  const admin = createSupabaseAdminClient()
+  const shopDb = await getShopDataClient(shopId)
 
   try {
     const result = await purgeShopOrderDocuments({
-      admin,
+      admin: shopDb.client,
       shopId,
       mode,
       orderNumber:
@@ -104,9 +54,11 @@ export async function POST(request: NextRequest) {
       days: typeof body.days === 'number' ? body.days : undefined,
     })
 
+    const stats = await getShopStorageUsage(shopId)
     return NextResponse.json({
       ok: true,
       ...result,
+      stats,
     })
   } catch (err) {
     return NextResponse.json(

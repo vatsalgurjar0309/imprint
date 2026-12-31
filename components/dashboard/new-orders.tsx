@@ -2,7 +2,8 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Check, CheckCircle2, Eye, FileText, Inbox, RefreshCw, X } from 'lucide-react'
+import { Check, CheckCircle2, Eye, FileText, Inbox, Printer, RefreshCw, X } from 'lucide-react'
+import { PrintJobDialog } from '@/components/dashboard/print-job-dialog'
 import { DocumentPreviewDialog } from '@/components/document-preview-dialog'
 import { PriorityBadge } from '@/components/status-badge'
 import { useStore } from '@/components/store-provider'
@@ -40,6 +41,7 @@ export function NewOrders() {
   const { shop, orders, now, acceptOrder, rejectOrder, isRefreshing, refreshOrders } = useStore()
   const [feedback, setFeedback] = useState('')
   const [previewOrder, setPreviewOrder] = useState<Order | null>(null)
+  const [printOrder, setPrintOrder] = useState<Order | null>(null)
   const [rejectTarget, setRejectTarget] = useState<Order | null>(null)
   const [rejectReason, setRejectReason] = useState(REJECT_REASONS[0])
   const [rejectNote, setRejectNote] = useState('')
@@ -231,6 +233,15 @@ export function NewOrders() {
                       <Button
                         type="button"
                         variant="outline"
+                        className="h-9 gap-1.5 px-3.5"
+                        onClick={() => setPrintOrder(order)}
+                      >
+                        <Printer className="size-4" aria-hidden="true" />
+                        Print Job
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
                         className="h-9 gap-1.5 border-destructive/30 px-3.5 text-destructive hover:bg-danger-soft hover:text-destructive"
                         onClick={() => openReject(order)}
                       >
@@ -256,6 +267,14 @@ export function NewOrders() {
         documents={previewOrder?.documents}
         preferences={previewOrder?.preferences}
         customerName={previewOrder?.customerName}
+      />
+
+      <PrintJobDialog
+        order={printOrder}
+        open={!!printOrder}
+        onOpenChange={(open) => {
+          if (!open) setPrintOrder(null)
+        }}
       />
 
       <Dialog

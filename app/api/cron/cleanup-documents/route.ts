@@ -1,10 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { permanentlyDeleteOrderDocuments } from '@/lib/storage/cleanup'
+import { purgeShopOrderDocuments } from '@/lib/storage/cleanup'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 /**
- * Scheduled cleanup endpoint for permanently removing expired `order-documents`.
- * Protected by CRON_SECRET bearer header (used by Vercel Cron / Supabase Cron).
+ * Scheduled cleanup endpoint across ALL active shops (central + dedicated shop DBs).
+ * Protected by CRON_SECRET bearer header.
  */
 export async function GET(request: NextRequest) {
   const secret = process.env.CRON_SECRET
@@ -20,22 +21,41 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const admin = createSupabaseAdminClient()
-  const nowIso = new Date().toISOString()
-
-  const { data: expiredDocs, error } = await admin
-    .from('order_documents')
-    .select('id, order_id, storage_path, file_size')
-    .is('deleted_at', null)
-    .not('deletion_scheduled_at', 'is', null)
-    .lte('deletion_scheduled_at', nowIso)
-    .order('deletion_scheduled_at', { ascending: true })
-    .limit(500)
+  const central = createSupabaseAdminClient()
+  const { data: shops, error } = await central
+    .from('shops')
+    .select('id')
+    .neq('status', 'deleted')
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 })
   }
 
-  const result = await permanentlyDeleteOrderDocuments(admin, expiredDocs ?? [])
-  return NextResponse.json({ ok: true, ...result })
+  let deletedCount = 0
+  let freedBytes = 0
+  let failedCount = 0
+
+  for (const s of shops ?? []) {
+    try {
+      const shopDb = await getShopDataClient(s.id)
+      const res = await purgeShopOrderDocuments({
+        admin: shopDb.client,
+        shopId: s.id,
+        mode: 'expired',
+      })
+      deletedCount += res.deletedCount
+      freedBytes += res.freedBytes
+      failedCount += res.failedCount
+    } catch {
+      failedCount += 1
+    }
+  }
+
+  return NextResponse.json({
+    ok: true,
+    shopsChecked: (shops ?? []).length,
+    deletedCount,
+    freedBytes,
+    failedCount,
+  })
 }

@@ -1,7 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { FileText, Loader2, Printer, Trash2 } from 'lucide-react'
+import { FileText, Printer, Trash2 } from 'lucide-react'
+import { TwoStepDeleteDialog } from '@/components/dashboard/two-step-delete-dialog'
 import { DocumentPreviewDialog } from '@/components/document-preview-dialog'
 import { OrderTimeline } from '@/components/order-timeline'
 import { ErrorText } from '@/components/section'
@@ -55,6 +56,7 @@ export function OrderDetailsDialog({
 }) {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [selectedDocId, setSelectedDocId] = useState<string | undefined>(undefined)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [deletingFiles, setDeletingFiles] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const [deletedNow, setDeletedNow] = useState(false)
@@ -90,6 +92,7 @@ export function OrderDetailsDialog({
         return
       }
       setDeletedNow(true)
+      setConfirmDeleteOpen(false)
       onFilesDeleted?.()
     } catch {
       setDeleteError('Network error while deleting files.')
@@ -144,14 +147,10 @@ export function OrderDetailsDialog({
                   variant="ghost"
                   size="sm"
                   disabled={deletingFiles}
-                  onClick={handlePermanentDelete}
+                  onClick={() => setConfirmDeleteOpen(true)}
                   className="h-7 shrink-0 gap-1 px-2 text-xs text-destructive hover:bg-danger-soft hover:text-destructive"
                 >
-                  {deletingFiles ? (
-                    <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                  )}
+                  <Trash2 className="size-3.5" aria-hidden="true" />
                   Delete files
                 </Button>
               ) : null}
@@ -285,6 +284,18 @@ export function OrderDetailsDialog({
         initialDocId={selectedDocId}
         preferences={preferences}
         customerName={order.customerName}
+      />
+
+      <TwoStepDeleteDialog
+        open={confirmDeleteOpen}
+        onOpenChange={setConfirmDeleteOpen}
+        title={`Delete files for order ${order.id}`}
+        description={`You are about to permanently delete ${fileList.length} uploaded ${
+          fileList.length === 1 ? 'file' : 'files'
+        } for ${order.customerName}.`}
+        confirmSummary={`All uploaded files for ${order.id} will be erased permanently. Order history and payment records remain safe.`}
+        busy={deletingFiles}
+        onConfirm={handlePermanentDelete}
       />
     </>
   )

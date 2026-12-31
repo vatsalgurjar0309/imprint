@@ -322,23 +322,86 @@ export function CustomerOrder({
 
     setSubmitting(true)
     try {
-      const formData = new FormData()
-      for (const item of uploadedItems) {
-        formData.append('files', item.file)
+      // Step 1: Ask backend to validate shop limits & issue direct signed upload URLs
+      const prepareRes = await fetch('/api/orders/prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          shopId: shop.id,
+          shopSlug: shop.slug,
+          files: uploadedItems.map((i) => ({
+            name: i.file.name,
+            size: i.file.size,
+          })),
+        }),
+      })
+      const prepareJson = await prepareRes.json()
+      if (!prepareRes.ok) {
+        setSubmitError(
+          prepareJson.error || 'Could not prepare upload. Please check your files.',
+        )
+        return
       }
-      formData.append('shopId', shop.id)
-      formData.append('shopSlug', shop.slug)
-      formData.append('customerName', customer.name)
-      formData.append('customerPhone', customer.phone)
-      formData.append(
-        'pageCounts',
-        JSON.stringify(uploadedItems.map((item) => item.doc.pages)),
-      )
-      formData.append('preferences', JSON.stringify(preferences))
 
+      const targets = prepareJson.uploadTargets as {
+        name: string
+        storagePath: string
+        signedUrl: string
+        token: string
+      }[]
+
+      // Step 2: Upload each file straight to the shop's Supabase bucket
+      const uploadedDocs: {
+        storagePath: string
+        originalFilename: string
+        fileSize: number
+        mimeType: string
+        pageCount: number
+      }[] = []
+
+      for (let idx = 0; idx < uploadedItems.length; idx += 1) {
+        const item = uploadedItems[idx]
+        const target = targets[idx]
+        if (!target?.signedUrl) {
+          throw new Error(`Missing upload URL for ${item.file.name}`)
+        }
+        const putRes = await fetch(target.signedUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': item.file.type || 'application/octet-stream',
+            'cache-control': 'max-age=3600',
+            'x-upsert': 'false',
+          },
+          body: item.file,
+        })
+        if (!putRes.ok) {
+          const errText = await putRes.text().catch(() => '')
+          throw new Error(
+            errText || `Failed to upload ${item.file.name} (${putRes.status})`,
+          )
+        }
+        uploadedDocs.push({
+          storagePath: target.storagePath,
+          originalFilename: item.file.name,
+          fileSize: item.file.size,
+          mimeType: item.file.type || 'application/octet-stream',
+          pageCount: item.doc.pages,
+        })
+      }
+
+      // Step 3: Finalize order record in the shop's Supabase database
       const res = await fetch('/api/orders', {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: prepareJson.orderId,
+          shopId: shop.id,
+          shopSlug: shop.slug,
+          customerName: customer.name,
+          customerPhone: customer.phone,
+          preferences,
+          uploadedDocs,
+        }),
       })
       const json = await res.json()
       if (!res.ok) {
@@ -351,8 +414,12 @@ export function CustomerOrder({
       setShopOrders((prev) => [created, ...prev])
       setExpandedOrderId(created.id)
       window.scrollTo({ top: 0, behavior: 'smooth' })
-    } catch {
-      setSubmitError('Network error while uploading your document. Please try again.')
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while uploading your document. Please try again.',
+      )
     } finally {
       setSubmitting(false)
     }
@@ -739,6 +806,8 @@ export function CustomerOrder({
                   >
                     <UploadStep
                       items={uploadedItems}
+                      maxFileSizeMb={settings.maxFileSizeMb}
+                      maxFilesPerOrder={settings.maxFilesPerOrder}
                       onChange={handleDocumentsChange}
                     />
                   </StepCard>

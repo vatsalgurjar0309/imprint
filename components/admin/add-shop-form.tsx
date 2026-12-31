@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Database,
   Download,
   ExternalLink,
   Store,
@@ -16,6 +17,7 @@ import { PageHeader, Panel, PanelHeader } from '@/components/section'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { SHOP_SUPABASE_SETUP_SQL } from '@/lib/supabase/shop-setup-sql'
 import { cn } from '@/lib/utils'
 
 function previewSlug(name: string): string {
@@ -56,6 +58,11 @@ export function AddShopForm() {
     'invite',
   )
   const [initialPassword, setInitialPassword] = useState('')
+  const [supabaseUrl, setSupabaseUrl] = useState('')
+  const [publishableKey, setPublishableKey] = useState('')
+  const [serviceRoleKey, setServiceRoleKey] = useState('')
+  const [storageQuotaMb, setStorageQuotaMb] = useState(1024)
+  const [copiedSetupSql, setCopiedSetupSql] = useState(false)
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -109,6 +116,14 @@ export function AddShopForm() {
           passwordSetupMode,
           initialPassword:
             passwordSetupMode === 'temporary_password' ? initialPassword : undefined,
+          ...(supabaseUrl.trim() && serviceRoleKey.trim()
+            ? {
+                supabaseUrl: supabaseUrl.trim(),
+                publishableKey: publishableKey.trim(),
+                serviceRoleKey: serviceRoleKey.trim(),
+                storageQuotaMb,
+              }
+            : {}),
         }),
       })
 
@@ -273,6 +288,9 @@ export function AddShopForm() {
                     setDescription('')
                     setLogoUrl('')
                     setInitialPassword('')
+                    setSupabaseUrl('')
+                    setPublishableKey('')
+                    setServiceRoleKey('')
                   }}
                 >
                   Add Another Shop
@@ -571,6 +589,96 @@ export function AddShopForm() {
                 />
               </div>
             ) : null}
+          </div>
+
+          <div className="border-t border-border pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <Database className="size-4 text-primary" aria-hidden="true" />
+                  Dedicated Shop Supabase{' '}
+                  <span className="font-normal text-muted-foreground">(optional)</span>
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Store this shop&apos;s customers, orders, and files in its own Supabase
+                  project. Run the one-click Setup SQL in that Supabase first.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(SHOP_SUPABASE_SETUP_SQL)
+                  setCopiedSetupSql(true)
+                  window.setTimeout(() => setCopiedSetupSql(false), 2000)
+                }}
+                className="h-8 gap-1.5"
+              >
+                {copiedSetupSql ? (
+                  <Check className="size-3.5 text-success" aria-hidden="true" />
+                ) : (
+                  <Copy className="size-3.5" aria-hidden="true" />
+                )}
+                {copiedSetupSql ? 'Copied Setup SQL' : 'Copy Shop Setup SQL'}
+              </Button>
+            </div>
+
+            <div className="mt-3 grid gap-4 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="new-db-url" className="text-xs font-medium text-foreground">
+                  Shop Supabase Project URL
+                </label>
+                <Input
+                  id="new-db-url"
+                  value={supabaseUrl}
+                  onChange={(e) => setSupabaseUrl(e.target.value)}
+                  placeholder="https://xxxxx.supabase.co"
+                  className="h-9 bg-card font-mono text-xs"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="new-db-quota" className="text-xs font-medium text-foreground">
+                  Storage Quota
+                </label>
+                <select
+                  id="new-db-quota"
+                  value={storageQuotaMb}
+                  onChange={(e) => setStorageQuotaMb(Number(e.target.value))}
+                  className="h-9 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <option value={1024}>1 GB (Supabase Free)</option>
+                  <option value={5120}>5 GB</option>
+                  <option value={25600}>25 GB</option>
+                  <option value={102400}>100 GB (Supabase Pro)</option>
+                </select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="new-db-pub" className="text-xs font-medium text-foreground">
+                  Publishable / Anon Key
+                </label>
+                <Input
+                  id="new-db-pub"
+                  value={publishableKey}
+                  onChange={(e) => setPublishableKey(e.target.value)}
+                  placeholder="sb_publishable_... or anon key"
+                  className="h-9 bg-card font-mono text-xs"
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="new-db-sec" className="text-xs font-medium text-foreground">
+                  Secret / Service Role Key
+                </label>
+                <Input
+                  id="new-db-sec"
+                  type="password"
+                  value={serviceRoleKey}
+                  onChange={(e) => setServiceRoleKey(e.target.value)}
+                  placeholder="Encrypted server-side before saving"
+                  className="h-9 bg-card font-mono text-xs"
+                />
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 border-t border-border pt-4">

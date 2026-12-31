@@ -18,6 +18,10 @@ import { calculatePrice, DEFAULT_PRICING, parsePageRange } from '@/lib/pricing'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import type { Json } from '@/lib/supabase/database.types'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
+import {
+  allocateGlobalOrderNumber,
+  getShopDataClient,
+} from '@/lib/supabase/tenant-db'
 import type {
   ColorMode,
   PaperSize,
@@ -26,9 +30,6 @@ import type {
   SidesMode,
 } from '@/lib/types'
 
-const MAX_FILES_PER_ORDER = 10
-const MAX_FILE_BYTES = 50 * 1024 * 1024
-const MAX_TOTAL_ORDER_BYTES = 100 * 1024 * 1024
 const SMS_OTP_ENABLED = process.env.NEXT_PUBLIC_SMS_OTP_ENABLED === 'true'
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -40,41 +41,106 @@ const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png',
 }
 
-interface ParsedUploadFile {
+interface DirectUploadedDocInput {
+  storagePath: string
+  originalFilename: string
+  fileSize: number
+  mimeType?: string
+  pageCount: number
+}
+
+interface ResolvedOrderFile {
   name: string
   size: number
   sizeKb: number
   ext: string
   mimeType: string
-  buffer: Buffer
   pages: number
+  buffer?: Buffer
+  storagePath?: string
 }
 
 export async function POST(request: NextRequest) {
-  let formData: FormData
-  try {
-    formData = await request.formData()
-  } catch {
-    return NextResponse.json({ error: 'Invalid multipart order submission.' }, { status: 400 })
+  const contentType = request.headers.get('content-type') || ''
+  const isJson = contentType.includes('application/json')
+
+  let shopIdRaw = ''
+  let shopSlugRaw = ''
+  let customerName = ''
+  let customerPhone = ''
+  let parsedPrefs: Partial<PrintPreferences> = {}
+  let directOrderId = ''
+  let directDocs: DirectUploadedDocInput[] = []
+  let multipartFiles: File[] = []
+  let clientPageHints: number[] = []
+  let fallbackSingleCount = 1
+
+  if (isJson) {
+    let body: Record<string, unknown>
+    try {
+      body = await request.json()
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON order submission.' }, { status: 400 })
+    }
+
+    shopIdRaw = typeof body.shopId === 'string' ? body.shopId.trim() : ''
+    shopSlugRaw =
+      typeof body.shopSlug === 'string' ? body.shopSlug.trim().toLowerCase() : ''
+    customerName =
+      typeof body.customerName === 'string' ? body.customerName.trim() : ''
+    customerPhone = normalizePhone(
+      typeof body.customerPhone === 'string' ? body.customerPhone : '',
+    )
+    directOrderId = typeof body.orderId === 'string' ? body.orderId.trim() : ''
+    parsedPrefs = (body.preferences ?? {}) as Partial<PrintPreferences>
+    directDocs = Array.isArray(body.uploadedDocs)
+      ? (body.uploadedDocs as DirectUploadedDocInput[])
+      : []
+  } else {
+    let formData: FormData
+    try {
+      formData = await request.formData()
+    } catch {
+      return NextResponse.json(
+        { error: 'Invalid multipart order submission.' },
+        { status: 400 },
+      )
+    }
+
+    shopIdRaw = String(formData.get('shopId') ?? '').trim()
+    shopSlugRaw = String(formData.get('shopSlug') ?? '').trim().toLowerCase()
+    customerName = String(formData.get('customerName') ?? '').trim()
+    customerPhone = normalizePhone(String(formData.get('customerPhone') ?? ''))
+    const prefsRaw = String(formData.get('preferences') ?? '{}')
+    const pageCountsRaw = String(formData.get('pageCounts') ?? '[]')
+    fallbackSingleCount = Math.max(1, Number(formData.get('pageCount') ?? 1) || 1)
+
+    const multiEntries = formData
+      .getAll('files')
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0)
+    const singleEntry = formData.get('file')
+    multipartFiles =
+      multiEntries.length > 0
+        ? multiEntries
+        : singleEntry instanceof File && singleEntry.size > 0
+          ? [singleEntry]
+          : []
+
+    try {
+      parsedPrefs = JSON.parse(prefsRaw) as Partial<PrintPreferences>
+    } catch {
+      return NextResponse.json({ error: 'Invalid printing preferences.' }, { status: 400 })
+    }
+
+    try {
+      const rawHints = JSON.parse(pageCountsRaw)
+      if (Array.isArray(rawHints)) {
+        clientPageHints = rawHints.map((n) => Math.max(1, Math.round(Number(n) || 1)))
+      }
+    } catch {
+      clientPageHints = []
+    }
   }
-
-  const shopIdRaw = String(formData.get('shopId') ?? '').trim()
-  const shopSlugRaw = String(formData.get('shopSlug') ?? '').trim().toLowerCase()
-  const customerName = String(formData.get('customerName') ?? '').trim()
-  const customerPhone = normalizePhone(String(formData.get('customerPhone') ?? ''))
-  const prefsRaw = String(formData.get('preferences') ?? '{}')
-  const pageCountsRaw = String(formData.get('pageCounts') ?? '[]')
-
-  const multiEntries = formData
-    .getAll('files')
-    .filter((entry): entry is File => entry instanceof File && entry.size > 0)
-  const singleEntry = formData.get('file')
-  const uploadedFiles =
-    multiEntries.length > 0
-      ? multiEntries
-      : singleEntry instanceof File && singleEntry.size > 0
-        ? [singleEntry]
-        : []
 
   if (customerName.length < 2) {
     return NextResponse.json({ error: 'Please enter your full name.' }, { status: 400 })
@@ -86,7 +152,6 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  // Enforce authenticated customer session consistency
   const existingSession = await getCustomerSession()
   if (existingSession && existingSession.phone !== customerPhone) {
     return NextResponse.json(
@@ -98,67 +163,17 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  if (uploadedFiles.length === 0) {
+  if ((isJson && directDocs.length === 0) || (!isJson && multipartFiles.length === 0)) {
     return NextResponse.json(
       { error: 'Please upload at least one valid document file before submitting.' },
       { status: 400 },
     )
   }
-  if (uploadedFiles.length > MAX_FILES_PER_ORDER) {
-    return NextResponse.json(
-      { error: `You can upload at most ${MAX_FILES_PER_ORDER} files per order.` },
-      { status: 400 },
-    )
-  }
 
-  let totalBytes = 0
-  for (const file of uploadedFiles) {
-    if (!isSupportedFile(file.name)) {
-      return NextResponse.json(
-        {
-          error: `Unsupported file type (${file.name}). Upload PDF, DOC, DOCX, JPG, or PNG files.`,
-        },
-        { status: 400 },
-      )
-    }
-    if (file.size > MAX_FILE_BYTES) {
-      return NextResponse.json(
-        { error: `${file.name} exceeds the 50 MB per-file limit.` },
-        { status: 400 },
-      )
-    }
-    totalBytes += file.size
-  }
-
-  if (totalBytes > MAX_TOTAL_ORDER_BYTES) {
-    return NextResponse.json(
-      { error: 'Combined file size for a single order cannot exceed 100 MB.' },
-      { status: 400 },
-    )
-  }
-
-  let parsedPrefs: Partial<PrintPreferences>
-  try {
-    parsedPrefs = JSON.parse(prefsRaw) as Partial<PrintPreferences>
-  } catch {
-    return NextResponse.json({ error: 'Invalid printing preferences.' }, { status: 400 })
-  }
-
-  let clientPageHints: number[] = []
-  try {
-    const rawHints = JSON.parse(pageCountsRaw)
-    if (Array.isArray(rawHints)) {
-      clientPageHints = rawHints.map((n) => Math.max(1, Math.round(Number(n) || 1)))
-    }
-  } catch {
-    clientPageHints = []
-  }
-
-  const admin = createSupabaseAdminClient()
-
+  const central = createSupabaseAdminClient()
   const shopQuery = shopIdRaw
-    ? admin.from('shops').select('*').eq('id', shopIdRaw).maybeSingle()
-    : admin.from('shops').select('*').eq('slug', shopSlugRaw).maybeSingle()
+    ? central.from('shops').select('*').eq('id', shopIdRaw).maybeSingle()
+    : central.from('shops').select('*').eq('slug', shopSlugRaw).maybeSingle()
 
   const { data: shop, error: shopErr } = await shopQuery
   if (shopErr || !shop || shop.status === 'deleted') {
@@ -172,8 +187,8 @@ export async function POST(request: NextRequest) {
   }
 
   const [{ data: settingsRow }, { data: pricingRow }] = await Promise.all([
-    admin.from('shop_settings').select('*').eq('shop_id', shop.id).maybeSingle(),
-    admin.from('shop_pricing').select('*').eq('shop_id', shop.id).maybeSingle(),
+    central.from('shop_settings').select('*').eq('shop_id', shop.id).maybeSingle(),
+    central.from('shop_pricing').select('*').eq('shop_id', shop.id).maybeSingle(),
   ])
 
   const acceptingOrders = settingsRow?.accepting_orders ?? true
@@ -186,46 +201,169 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const fallbackSingleCount = Math.max(1, Number(formData.get('pageCount') ?? 1) || 1)
-  const parsedFiles: ParsedUploadFile[] = []
+  const extSettings = settingsRow as
+    | (typeof settingsRow & {
+        max_file_size_mb?: number
+        max_files_per_order?: number
+      })
+    | null
 
-  for (let i = 0; i < uploadedFiles.length; i += 1) {
-    const uploaded = uploadedFiles[i]
-    const ext = fileExtension(uploaded.name)
-    const sizeKb = Math.max(1, Math.round(uploaded.size / 1024))
-    const mimeType = uploaded.type || MIME_BY_EXT[ext] || 'application/octet-stream'
-    const buffer = Buffer.from(await uploaded.arrayBuffer())
+  const maxFileSizeMb = Math.min(100, Math.max(5, Number(extSettings?.max_file_size_mb ?? 50)))
+  const maxFilesPerOrder = Math.min(
+    25,
+    Math.max(1, Number(extSettings?.max_files_per_order ?? 10)),
+  )
+  const maxFileBytes = maxFileSizeMb * 1024 * 1024
+  const maxTotalBytes = Math.min(500 * 1024 * 1024, maxFileBytes * maxFilesPerOrder)
 
-    let pages =
-      clientPageHints[i] ??
-      (uploadedFiles.length === 1
-        ? fallbackSingleCount
-        : estimatePages(uploaded.name, sizeKb))
+  const shopDb = await getShopDataClient(shop.id)
+  const resolvedFiles: ResolvedOrderFile[] = []
 
-    if (isImageFile(uploaded.name)) {
-      pages = 1
-    } else if (ext === 'pdf') {
-      try {
-        const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true })
-        const count = pdf.getPageCount()
-        if (count > 0) pages = count
-      } catch {
-        // retain fallback
-      }
+  if (isJson) {
+    if (!directOrderId || directDocs.length > maxFilesPerOrder) {
+      return NextResponse.json(
+        { error: `You can upload at most ${maxFilesPerOrder} files per order.` },
+        { status: 400 },
+      )
     }
 
-    parsedFiles.push({
-      name: uploaded.name,
-      size: uploaded.size,
-      sizeKb,
-      ext,
-      mimeType,
-      buffer,
-      pages,
-    })
+    let totalBytes = 0
+    for (const d of directDocs) {
+      if (
+        !d ||
+        typeof d.storagePath !== 'string' ||
+        !d.storagePath.startsWith(`${shop.id}/${directOrderId}/`)
+      ) {
+        return NextResponse.json({ error: 'Invalid uploaded document path.' }, { status: 400 })
+      }
+      if (!d.originalFilename || !isSupportedFile(d.originalFilename)) {
+        return NextResponse.json(
+          { error: `Unsupported file type (${d?.originalFilename ?? 'unknown'}).` },
+          { status: 400 },
+        )
+      }
+      const size = Number(d.fileSize || 0)
+      if (!Number.isFinite(size) || size <= 0 || size > maxFileBytes) {
+        return NextResponse.json(
+          { error: `${d.originalFilename} exceeds the ${maxFileSizeMb} MB per-file limit.` },
+          { status: 400 },
+        )
+      }
+      totalBytes += size
+      if (totalBytes > maxTotalBytes) {
+        return NextResponse.json(
+          { error: 'Combined order size exceeds allowed limit.' },
+          { status: 400 },
+        )
+      }
+
+      const ext = fileExtension(d.originalFilename)
+      const mimeType = d.mimeType || MIME_BY_EXT[ext] || 'application/octet-stream'
+      const pages = isImageFile(d.originalFilename)
+        ? 1
+        : Math.max(1, Math.round(Number(d.pageCount || 1)))
+
+      resolvedFiles.push({
+        name: d.originalFilename,
+        size,
+        sizeKb: Math.max(1, Math.round(size / 1024)),
+        ext,
+        mimeType,
+        pages,
+        storagePath: d.storagePath,
+      })
+    }
+
+    // Confirm files exist in the shop's storage bucket before creating order
+    const { data: listedObjects, error: listErr } = await shopDb.client.storage
+      .from('order-documents')
+      .list(`${shop.id}/${directOrderId}`, { limit: 50 })
+
+    if (listErr) {
+      return NextResponse.json(
+        { error: `Unable to verify uploaded files: ${listErr.message}` },
+        { status: 500 },
+      )
+    }
+    const existingNames = new Set((listedObjects ?? []).map((o) => o.name))
+    for (const f of resolvedFiles) {
+      const filenamePart = f.storagePath!.split('/').pop()!
+      if (!existingNames.has(filenamePart)) {
+        return NextResponse.json(
+          { error: `Uploaded file ${f.name} was not found in storage. Please re-upload.` },
+          { status: 400 },
+        )
+      }
+    }
+  } else {
+    if (multipartFiles.length > maxFilesPerOrder) {
+      return NextResponse.json(
+        { error: `You can upload at most ${maxFilesPerOrder} files per order.` },
+        { status: 400 },
+      )
+    }
+
+    let totalBytes = 0
+    for (let i = 0; i < multipartFiles.length; i += 1) {
+      const uploaded = multipartFiles[i]
+      if (!isSupportedFile(uploaded.name)) {
+        return NextResponse.json(
+          {
+            error: `Unsupported file type (${uploaded.name}). Upload PDF, DOC, DOCX, JPG, or PNG files.`,
+          },
+          { status: 400 },
+        )
+      }
+      if (uploaded.size > maxFileBytes) {
+        return NextResponse.json(
+          { error: `${uploaded.name} exceeds the ${maxFileSizeMb} MB per-file limit.` },
+          { status: 400 },
+        )
+      }
+      totalBytes += uploaded.size
+      if (totalBytes > maxTotalBytes) {
+        return NextResponse.json(
+          { error: 'Combined file size for a single order exceeds allowed limit.' },
+          { status: 400 },
+        )
+      }
+
+      const ext = fileExtension(uploaded.name)
+      const sizeKb = Math.max(1, Math.round(uploaded.size / 1024))
+      const mimeType = uploaded.type || MIME_BY_EXT[ext] || 'application/octet-stream'
+      const buffer = Buffer.from(await uploaded.arrayBuffer())
+
+      let pages =
+        clientPageHints[i] ??
+        (multipartFiles.length === 1
+          ? fallbackSingleCount
+          : estimatePages(uploaded.name, sizeKb))
+
+      if (isImageFile(uploaded.name)) {
+        pages = 1
+      } else if (ext === 'pdf') {
+        try {
+          const pdf = await PDFDocument.load(buffer, { ignoreEncryption: true })
+          const count = pdf.getPageCount()
+          if (count > 0) pages = count
+        } catch {
+          // retain fallback
+        }
+      }
+
+      resolvedFiles.push({
+        name: uploaded.name,
+        size: uploaded.size,
+        sizeKb,
+        ext,
+        mimeType,
+        pages,
+        buffer,
+      })
+    }
   }
 
-  const totalPages = parsedFiles.reduce((sum, f) => sum + f.pages, 0)
+  const totalPages = resolvedFiles.reduce((sum, f) => sum + f.pages, 0)
   const color: ColorMode = parsedPrefs.color === 'color' ? 'color' : 'bw'
   const sides: SidesMode = parsedPrefs.sides === 'double' ? 'double' : 'single'
   const paper: PaperSize =
@@ -298,27 +436,29 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const { data: existingCustomer } = await admin
-    .from('customers')
-    .select('id, user_id, phone_verified')
-    .eq('phone_number', customerPhone)
-    .maybeSingle()
-
-  let customerId: string
-  if (existingCustomer) {
-    customerId = existingCustomer.id
-    await admin
+  // Ensure customer record exists in Central directory AND in the shop's DB
+  const ensureCustomer = async (client: typeof shopDb.client) => {
+    const { data: existingCust } = await client
       .from('customers')
-      .update({
-        full_name: customerName,
-        ...(authUserId && !existingCustomer.user_id ? { user_id: authUserId } : {}),
-        ...(phoneVerified && !existingCustomer.phone_verified
-          ? { phone_verified: true, verified_at: new Date().toISOString() }
-          : {}),
-      })
-      .eq('id', customerId)
-  } else {
-    const { data: insertedCustomer, error: custErr } = await admin
+      .select('id, user_id, phone_verified')
+      .eq('phone_number', customerPhone)
+      .maybeSingle()
+
+    if (existingCust) {
+      await client
+        .from('customers')
+        .update({
+          full_name: customerName,
+          ...(authUserId && !existingCust.user_id ? { user_id: authUserId } : {}),
+          ...(phoneVerified && !existingCust.phone_verified
+            ? { phone_verified: true, verified_at: new Date().toISOString() }
+            : {}),
+        })
+        .eq('id', existingCust.id)
+      return existingCust.id
+    }
+
+    const { data: insertedCust, error: custErr } = await client
       .from('customers')
       .insert({
         user_id: authUserId,
@@ -330,20 +470,35 @@ export async function POST(request: NextRequest) {
       .select('id')
       .single()
 
-    if (custErr || !insertedCustomer) {
-      return NextResponse.json(
-        { error: custErr?.message || 'Unable to register customer details.' },
-        { status: 500 },
-      )
+    if (custErr || !insertedCust) {
+      throw new Error(custErr?.message || 'Unable to register customer details.')
     }
-    customerId = insertedCustomer.id
+    return insertedCust.id
   }
 
-  const { data: orderRow, error: orderErr } = await admin
+  let shopCustomerId: string
+  let centralCustomerId: string
+  try {
+    shopCustomerId = await ensureCustomer(shopDb.client)
+    centralCustomerId =
+      shopDb.mode === 'central' ? shopCustomerId : await ensureCustomer(central)
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unable to register customer details.' },
+      { status: 500 },
+    )
+  }
+
+  const orderId = directOrderId || crypto.randomUUID()
+  const orderNumber = await allocateGlobalOrderNumber(central)
+
+  const { data: orderRow, error: orderErr } = await shopDb.client
     .from('orders')
     .insert({
+      id: orderId,
+      order_number: orderNumber,
       shop_id: shop.id,
-      customer_id: customerId,
+      customer_id: shopCustomerId,
       customer_name: customerName,
       customer_phone: customerPhone,
       total_pages: totalPages,
@@ -372,7 +527,7 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const uploadedPaths: string[] = []
+  const uploadedPathsForRollback: string[] = []
   const docInserts: {
     order_id: string
     shop_id: string
@@ -384,31 +539,36 @@ export async function POST(request: NextRequest) {
     deletion_status: 'active'
   }[] = []
 
-  for (const file of parsedFiles) {
-    const storagePath = `${shop.id}/${orderRow.id}/${crypto.randomUUID()}.${file.ext || 'bin'}`
-    const { error: uploadErr } = await admin.storage
-      .from('order-documents')
-      .upload(storagePath, file.buffer, {
-        contentType: file.mimeType,
-        upsert: false,
-      })
+  for (const file of resolvedFiles) {
+    let storagePath = file.storagePath
+    if (!storagePath && file.buffer) {
+      storagePath = `${shop.id}/${orderRow.id}/${crypto.randomUUID()}.${file.ext || 'bin'}`
+      const { error: uploadErr } = await shopDb.client.storage
+        .from('order-documents')
+        .upload(storagePath, file.buffer, {
+          contentType: file.mimeType,
+          upsert: false,
+        })
 
-    if (uploadErr) {
-      if (uploadedPaths.length > 0) {
-        await admin.storage.from('order-documents').remove(uploadedPaths)
+      if (uploadErr) {
+        if (uploadedPathsForRollback.length > 0) {
+          await shopDb.client.storage
+            .from('order-documents')
+            .remove(uploadedPathsForRollback)
+        }
+        await shopDb.client.from('orders').delete().eq('id', orderRow.id)
+        return NextResponse.json(
+          { error: `Failed to store ${file.name}: ${uploadErr.message}` },
+          { status: 500 },
+        )
       }
-      await admin.from('orders').delete().eq('id', orderRow.id)
-      return NextResponse.json(
-        { error: `Failed to store ${file.name}: ${uploadErr.message}` },
-        { status: 500 },
-      )
+      uploadedPathsForRollback.push(storagePath)
     }
 
-    uploadedPaths.push(storagePath)
     docInserts.push({
       order_id: orderRow.id,
       shop_id: shop.id,
-      storage_path: storagePath,
+      storage_path: storagePath!,
       original_filename: file.name,
       file_size: file.size,
       mime_type: file.mimeType,
@@ -417,19 +577,19 @@ export async function POST(request: NextRequest) {
     })
   }
 
-  const { data: insertedDocs } = await admin
+  const { data: insertedDocs } = await shopDb.client
     .from('order_documents')
     .insert(docInserts)
     .select('id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
 
   const summaryName =
-    parsedFiles.length > 1
-      ? `${parsedFiles[0].name} (+${parsedFiles.length - 1} more)`
-      : parsedFiles[0].name
-  const totalSizeKb = parsedFiles.reduce((sum, f) => sum + f.sizeKb, 0)
+    resolvedFiles.length > 1
+      ? `${resolvedFiles[0].name} (+${resolvedFiles.length - 1} more)`
+      : resolvedFiles[0].name
+  const totalSizeKb = resolvedFiles.reduce((sum, f) => sum + f.sizeKb, 0)
 
   await Promise.all([
-    admin.from('order_items').insert({
+    shopDb.client.from('order_items').insert({
       order_id: orderRow.id,
       shop_id: shop.id,
       item_type: 'print_job',
@@ -443,26 +603,34 @@ export async function POST(request: NextRequest) {
         paper,
         staple,
         collate,
-        fileCount: parsedFiles.length,
+        fileCount: resolvedFiles.length,
       } as unknown as Json,
     }),
-    admin.from('order_status_history').insert({
+    shopDb.client.from('order_status_history').insert({
       order_id: orderRow.id,
       shop_id: shop.id,
       from_status: null,
       to_status: 'new',
       changed_by: authUserId,
-      note: `Order submitted via public QR page (${parsedFiles.length} ${
-        parsedFiles.length === 1 ? 'file' : 'files'
+      note: `Order submitted via public QR page (${resolvedFiles.length} ${
+        resolvedFiles.length === 1 ? 'file' : 'files'
       })`,
     }),
-    admin.from('notifications').insert({
+    shopDb.client.from('notifications').insert({
       shop_id: shop.id,
       order_id: orderRow.id,
       audience: 'shop_owner',
       channel: 'in_app',
       title: `New order ${orderRow.order_number}`,
       body: `${customerName} uploaded ${summaryName} (${selectedPages} pages, ${copies} copies)`,
+    }),
+    // Lightweight central routing index (best-effort if migration 0007 not yet applied)
+    central.from('order_routing_index').upsert({
+      order_number: orderRow.order_number,
+      shop_id: shop.id,
+      customer_phone: customerPhone,
+      status: 'new',
+      estimated_amount: breakdown.total,
     }),
   ])
 
@@ -513,10 +681,9 @@ export async function POST(request: NextRequest) {
     { status: 201 },
   )
 
-  // Issue/refresh customer session cookie so they can track & manage orders
   if (!existingSession) {
     const token = encodeCustomerSessionToken({
-      customerId,
+      customerId: centralCustomerId,
       phone: customerPhone,
       name: customerName,
       phoneVerified,

@@ -25,7 +25,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { formatDate } from '@/lib/format'
+import { formatDate, formatFileSize } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 export interface AdminShopRow {
@@ -44,6 +44,13 @@ export interface AdminShopRow {
     full_name: string
     email: string | null
     phone_number: string | null
+  } | null
+  storage?: {
+    mode: 'dedicated' | 'central'
+    totalUsedBytes: number
+    quotaBytes: number
+    percentUsed: number
+    activeFileCount: number
   } | null
 }
 
@@ -246,7 +253,7 @@ export function ManageShops({ initialShops }: { initialShops: AdminShopRow[] }) 
                     Mobile
                   </th>
                   <th scope="col" className="hidden px-3 py-2.5 font-medium xl:table-cell">
-                    Registered
+                    Database &amp; Storage
                   </th>
                   <th scope="col" className="px-3 py-2.5 font-medium">
                     Status
@@ -282,7 +289,37 @@ export function ManageShops({ initialShops }: { initialShops: AdminShopRow[] }) 
                       {shop.owner?.phone_number || shop.contact_number}
                     </td>
                     <td className="hidden px-3 py-3 text-xs whitespace-nowrap text-muted-foreground xl:table-cell">
-                      {formatDate(new Date(shop.created_at).getTime())}
+                      {shop.storage ? (
+                        <div className="min-w-[145px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">
+                              {shop.storage.mode === 'dedicated' ? 'Dedicated DB' : 'Platform'}
+                            </span>
+                            <span className="tabular">{shop.storage.percentUsed}%</span>
+                          </div>
+                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className={cn(
+                                'h-full rounded-full',
+                                shop.storage.percentUsed >= 85
+                                  ? 'bg-destructive'
+                                  : shop.storage.percentUsed >= 65
+                                    ? 'bg-warning'
+                                    : 'bg-primary',
+                              )}
+                              style={{
+                                width: `${Math.min(100, Math.max(3, shop.storage.percentUsed))}%`,
+                              }}
+                            />
+                          </div>
+                          <p className="mt-0.5 text-[11px]">
+                            {formatFileSize(Math.max(1, Math.round(shop.storage.totalUsedBytes / 1024)))} /{' '}
+                            {formatFileSize(Math.round(shop.storage.quotaBytes / 1024))}
+                          </p>
+                        </div>
+                      ) : (
+                        formatDate(new Date(shop.created_at).getTime())
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       <span

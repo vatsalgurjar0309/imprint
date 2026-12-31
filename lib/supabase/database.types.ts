@@ -132,6 +132,9 @@ export interface Database {
           staple_supported: boolean
           retention_days: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion: boolean
+          max_file_size_mb: number
+          max_files_per_order: number
+          storage_quota_mb: number
           notification_preferences: Json
           created_at: string
           updated_at: string
@@ -142,6 +145,9 @@ export interface Database {
           staple_supported?: boolean
           retention_days?: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion?: boolean
+          max_file_size_mb?: number
+          max_files_per_order?: number
+          storage_quota_mb?: number
           notification_preferences?: Json
           created_at?: string
           updated_at?: string
@@ -151,6 +157,9 @@ export interface Database {
           staple_supported?: boolean
           retention_days?: 0 | 1 | 3 | 4 | 5 | 7
           immediate_deletion?: boolean
+          max_file_size_mb?: number
+          max_files_per_order?: number
+          storage_quota_mb?: number
           notification_preferences?: Json
           updated_at?: string
         }
@@ -544,6 +553,69 @@ export interface Database {
         Update: never
         Relationships: []
       }
+      shop_databases: {
+        Row: {
+          shop_id: string
+          supabase_url: string
+          publishable_key: string
+          service_role_key_enc: string
+          key_last4: string
+          is_active: boolean
+          last_verified_at: string | null
+          last_error: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          shop_id: string
+          supabase_url: string
+          publishable_key?: string
+          service_role_key_enc: string
+          key_last4?: string
+          is_active?: boolean
+          last_verified_at?: string | null
+          last_error?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          supabase_url?: string
+          publishable_key?: string
+          service_role_key_enc?: string
+          key_last4?: string
+          is_active?: boolean
+          last_verified_at?: string | null
+          last_error?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      order_routing_index: {
+        Row: {
+          order_number: string
+          shop_id: string
+          customer_phone: string
+          status: string
+          estimated_amount: number
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          order_number: string
+          shop_id: string
+          customer_phone: string
+          status?: string
+          estimated_amount?: number
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          status?: string
+          estimated_amount?: number
+          updated_at?: string
+        }
+        Relationships: []
+      }
     }
     Views: Record<string, never>
     Functions: {
@@ -562,6 +634,20 @@ export interface Database {
       current_customer_id: {
         Args: Record<string, never>
         Returns: string
+      }
+      next_order_number: {
+        Args: Record<string, never>
+        Returns: string
+      }
+      get_shop_storage_stats: {
+        Args: Record<string, never>
+        Returns: {
+          db_bytes: number
+          storage_bytes: number
+          file_count: number
+          order_count: number
+          customer_count: number
+        }[]
       }
     }
     Enums: Record<string, never>

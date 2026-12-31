@@ -99,6 +99,9 @@ export interface ShopSettings {
   stapleSupported: boolean
   /** 0 means documents are deleted immediately after an order is completed. */
   retentionDays: RetentionDays
+  maxFileSizeMb: number
+  maxFilesPerOrder: number
+  storageQuotaMb: number
 }
 
 export interface Shop {

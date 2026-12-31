@@ -1,12 +1,13 @@
 import { ManageShops, type AdminShopRow } from '@/components/admin/manage-shops'
 import { requireSuperAdminPage } from '@/lib/auth/session'
+import { getShopStorageUsage } from '@/lib/storage/stats'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 
 export default async function AdminShopsPage() {
   await requireSuperAdminPage()
   const admin = createSupabaseAdminClient()
 
-  const [{ data: shops }, { data: members }, { data: profiles }, { data: orders }] =
+  const [{ data: shops }, { data: members }, { data: profiles }, { data: routingOrders }, { data: legacyOrders }] =
     await Promise.all([
       admin
         .from('shops')
@@ -15,7 +16,8 @@ export default async function AdminShopsPage() {
         .order('created_at', { ascending: false }),
       admin.from('shop_members').select('shop_id, user_id, role'),
       admin.from('profiles').select('id, full_name, email, phone_number'),
-      admin.from('orders').select('id, shop_id'),
+      admin.from('order_routing_index').select('order_number, shop_id'),
+      admin.from('orders').select('order_number, shop_id'),
     ])
 
   const profileMap = new Map((profiles ?? []).map((p) => [p.id, p]))
@@ -31,16 +33,35 @@ export default async function AdminShopsPage() {
     }
   }
 
-  const orderCountByShop = new Map<string, number>()
-  for (const o of orders ?? []) {
-    orderCountByShop.set(o.shop_id, (orderCountByShop.get(o.shop_id) ?? 0) + 1)
+  const uniqueOrdersByShop = new Map<string, Set<string>>()
+  for (const o of [...(legacyOrders ?? []), ...(routingOrders ?? [])]) {
+    if (!uniqueOrdersByShop.has(o.shop_id)) uniqueOrdersByShop.set(o.shop_id, new Set())
+    uniqueOrdersByShop.get(o.shop_id)!.add(o.order_number)
   }
 
-  const rows: AdminShopRow[] = (shops ?? []).map((shop) => ({
-    ...shop,
-    owner: ownerByShop.get(shop.id) ?? null,
-    order_count: orderCountByShop.get(shop.id) ?? 0,
-  }))
+  const shopList = shops ?? []
+  const storageResults = await Promise.allSettled(
+    shopList.map((s) => getShopStorageUsage(s.id)),
+  )
+
+  const rows: AdminShopRow[] = shopList.map((shop, idx) => {
+    const st = storageResults[idx]
+    const usage = st.status === 'fulfilled' ? st.value : null
+    return {
+      ...shop,
+      owner: ownerByShop.get(shop.id) ?? null,
+      order_count: uniqueOrdersByShop.get(shop.id)?.size ?? 0,
+      storage: usage
+        ? {
+            mode: usage.mode,
+            totalUsedBytes: usage.totalUsedBytes,
+            quotaBytes: usage.quotaBytes,
+            percentUsed: usage.percentUsed,
+            activeFileCount: usage.activeFileCount,
+          }
+        : null,
+    }
+  })
 
   return <ManageShops initialShops={rows} />
 }

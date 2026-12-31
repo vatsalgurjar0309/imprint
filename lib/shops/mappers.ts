@@ -40,10 +40,21 @@ export function mapPricingRow(row: PricingRow | null): Pricing {
 }
 
 export function mapSettingsRow(row: SettingsRow | null): ShopSettings {
+  const extended = row as
+    | (SettingsRow & {
+        max_file_size_mb?: number
+        max_files_per_order?: number
+        storage_quota_mb?: number
+      })
+    | null
+
   return {
     acceptingOrders: row?.accepting_orders ?? true,
     stapleSupported: row?.staple_supported ?? true,
     retentionDays: (row?.retention_days ?? 7) as RetentionDays,
+    maxFileSizeMb: Number(extended?.max_file_size_mb ?? 50),
+    maxFilesPerOrder: Number(extended?.max_files_per_order ?? 10),
+    storageQuotaMb: Number(extended?.storage_quota_mb ?? 1024),
   }
 }
 

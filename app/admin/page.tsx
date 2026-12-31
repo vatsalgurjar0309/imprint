@@ -23,7 +23,8 @@ export default async function AdminOverviewPage() {
 
   const [
     { data: shops },
-    { data: orders },
+    { data: routingOrders },
+    { data: legacyOrders },
     { count: customerCount },
     { data: auditLogs },
   ] = await Promise.all([
@@ -32,7 +33,8 @@ export default async function AdminOverviewPage() {
       .select('id, shop_code, name, slug, city, state, status, created_at')
       .neq('status', 'deleted')
       .order('created_at', { ascending: false }),
-    admin.from('orders').select('id, status'),
+    admin.from('order_routing_index').select('order_number, status'),
+    admin.from('orders').select('order_number, status'),
     admin.from('customers').select('id', { count: 'exact', head: true }),
     admin
       .from('admin_audit_logs')
@@ -42,16 +44,19 @@ export default async function AdminOverviewPage() {
   ])
 
   const allShops = shops ?? []
-  const allOrders = orders ?? []
+  const orderStatusMap = new Map<string, string>()
+  for (const o of legacyOrders ?? []) orderStatusMap.set(o.order_number, o.status)
+  for (const o of routingOrders ?? []) orderStatusMap.set(o.order_number, o.status)
+  const allOrders = Array.from(orderStatusMap.values())
 
   const totalShops = allShops.length
   const activeShops = allShops.filter((s) => s.status === 'active').length
   const suspendedShops = allShops.filter((s) => s.status === 'suspended').length
   const totalOrders = allOrders.length
-  const processingOrders = allOrders.filter((o) =>
-    ['new', 'accepted', 'printing', 'ready'].includes(o.status),
+  const processingOrders = allOrders.filter((st) =>
+    ['new', 'accepted', 'printing', 'ready'].includes(st),
   ).length
-  const completedOrders = allOrders.filter((o) => o.status === 'completed').length
+  const completedOrders = allOrders.filter((st) => st === 'completed').length
 
   const recentShops = allShops.slice(0, 6)
   const recentActivity = auditLogs ?? []

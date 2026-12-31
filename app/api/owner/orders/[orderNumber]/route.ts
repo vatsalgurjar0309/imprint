@@ -6,6 +6,7 @@ import {
 } from '@/lib/storage/cleanup'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import type { Database } from '@/lib/supabase/database.types'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 export async function PATCH(
   request: NextRequest,
@@ -25,9 +26,10 @@ export async function PATCH(
   }
 
   const shopId = auth.ctx.membership.shopId
-  const admin = createSupabaseAdminClient()
+  const central = createSupabaseAdminClient()
+  const shopDb = await getShopDataClient(shopId)
 
-  const { data: existing, error: findErr } = await admin
+  const { data: existing, error: findErr } = await shopDb.client
     .from('orders')
     .select('*')
     .eq('shop_id', shopId)
@@ -86,7 +88,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'Unsupported order update action.' }, { status: 400 })
   }
 
-  const { data: updated, error: updErr } = await admin
+  const { data: updated, error: updErr } = await shopDb.client
     .from('orders')
     .update(patch)
     .eq('id', existing.id)
@@ -101,11 +103,10 @@ export async function PATCH(
     )
   }
 
-  // Record audit/history & notification cleanly
   const sideEffects: PromiseLike<unknown>[] = []
   if (typeof patch.status === 'string' && patch.status !== existing.status) {
     sideEffects.push(
-      admin.from('order_status_history').insert({
+      shopDb.client.from('order_status_history').insert({
         order_id: existing.id,
         shop_id: shopId,
         from_status: existing.status,
@@ -115,7 +116,7 @@ export async function PATCH(
       }),
     )
     sideEffects.push(
-      admin.from('notifications').insert({
+      shopDb.client.from('notifications').insert({
         shop_id: shopId,
         order_id: existing.id,
         audience: 'customer',
@@ -124,10 +125,21 @@ export async function PATCH(
         body: statusNote || `Your order status is now ${patch.status}.`,
       }),
     )
+    // Sync status in central routing index
+    sideEffects.push(
+      central
+        .from('order_routing_index')
+        .update({
+          status: patch.status,
+          estimated_amount: updated.final_amount ?? updated.estimated_amount,
+        })
+        .eq('order_number', existing.order_number),
+    )
   }
+
   if (body.action === 'payment' && body.payment === 'paid') {
     sideEffects.push(
-      admin.from('payments').insert({
+      shopDb.client.from('payments').insert({
         order_id: existing.id,
         shop_id: shopId,
         amount: existing.final_amount ?? existing.estimated_amount,
@@ -141,30 +153,47 @@ export async function PATCH(
 
   await Promise.all(sideEffects)
 
-  // Handle retention / immediate permanent deletion & opportunistically purge expired files for this shop
+  // Retention / permanent file scheduling using Central shop_settings
   if (patch.status === 'completed' || patch.status === 'rejected') {
-    const { data: settingsRow } = await admin
+    const { data: settingsRow } = await central
       .from('shop_settings')
       .select('retention_days, immediate_deletion')
       .eq('shop_id', shopId)
       .maybeSingle()
 
-    const immediate =
-      Boolean(settingsRow?.immediate_deletion) || settingsRow?.retention_days === 0
+    const retentionDays = Number(settingsRow?.retention_days ?? 7)
+    const immediate = Boolean(settingsRow?.immediate_deletion) || retentionDays === 0
 
     if (immediate) {
-      const { data: orderDocs } = await admin
+      const { data: orderDocs } = await shopDb.client
         .from('order_documents')
         .select('id, order_id, storage_path, file_size')
         .eq('order_id', existing.id)
         .eq('shop_id', shopId)
         .is('deleted_at', null)
 
-      await permanentlyDeleteOrderDocuments(admin, orderDocs ?? [])
+      await permanentlyDeleteOrderDocuments(shopDb.client, orderDocs ?? [])
+    } else {
+      const delayMs =
+        patch.status === 'completed'
+          ? retentionDays * 24 * 60 * 60 * 1000
+          : 24 * 60 * 60 * 1000
+      const scheduledAt = new Date(Date.now() + delayMs).toISOString()
+
+      await shopDb.client
+        .from('order_documents')
+        .update({
+          deletion_scheduled_at: scheduledAt,
+          deletion_status: 'scheduled',
+        })
+        .eq('order_id', existing.id)
+        .eq('shop_id', shopId)
+        .is('deleted_at', null)
     }
 
-    // Best-effort purge of any already-expired documents for this shop
-    await purgeShopOrderDocuments({ admin, shopId, mode: 'expired' }).catch(() => null)
+    await purgeShopOrderDocuments({ admin: shopDb.client, shopId, mode: 'expired' }).catch(
+      () => null,
+    )
   }
 
   return NextResponse.json({ ok: true, order: updated })

@@ -3,7 +3,7 @@ import { requireActiveShopApi } from '@/lib/auth/session'
 import { mapOrderRows, mapPricingRow, mapSettingsRow } from '@/lib/shops/mappers'
 import { purgeShopOrderDocuments } from '@/lib/storage/cleanup'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
-import { createSupabaseServerClient } from '@/lib/supabase/server'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 export async function GET() {
   const auth = await requireActiveShopApi()
@@ -11,28 +11,28 @@ export async function GET() {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
 
-  const supabase = await createSupabaseServerClient()
   const shopId = auth.ctx.membership.shopId
+  const central = createSupabaseAdminClient()
+  const shopDb = await getShopDataClient(shopId)
 
-  // Opportunistically purge expired documents for this shop
+  // Opportunistically purge expired documents in this shop's Supabase
   try {
-    const admin = createSupabaseAdminClient()
-    await purgeShopOrderDocuments({ admin, shopId, mode: 'expired' })
+    await purgeShopOrderDocuments({ admin: shopDb.client, shopId, mode: 'expired' })
   } catch {
-    // Non-fatal if background purge fails
+    // Non-fatal
   }
 
   const [{ data: pricingRow }, { data: settingsRow }, { data: orderRows }, { data: docRows }] =
     await Promise.all([
-      supabase.from('shop_pricing').select('*').eq('shop_id', shopId).maybeSingle(),
-      supabase.from('shop_settings').select('*').eq('shop_id', shopId).maybeSingle(),
-      supabase
+      central.from('shop_pricing').select('*').eq('shop_id', shopId).maybeSingle(),
+      central.from('shop_settings').select('*').eq('shop_id', shopId).maybeSingle(),
+      shopDb.client
         .from('orders')
         .select('*')
         .eq('shop_id', shopId)
         .order('created_at', { ascending: false })
         .limit(200),
-      supabase
+      shopDb.client
         .from('order_documents')
         .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
         .eq('shop_id', shopId)

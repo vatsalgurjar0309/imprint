@@ -4,7 +4,8 @@ import { SuspendedShopView } from '@/components/dashboard/suspended-shop-view'
 import { StoreProvider, type InitialTenantData } from '@/components/store-provider'
 import { requireShopOwnerPage } from '@/lib/auth/session'
 import { mapOrderRows, mapPricingRow, mapSettingsRow } from '@/lib/shops/mappers'
-import { createSupabaseServerClient } from '@/lib/supabase/server'
+import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 export const metadata: Metadata = {
   title: 'Shop dashboard',
@@ -22,20 +23,21 @@ export default async function DashboardLayout({
     return <SuspendedShopView shopName={ctx.membership.shop.name} />
   }
 
-  const supabase = await createSupabaseServerClient()
   const shopId = ctx.membership.shopId
+  const central = createSupabaseAdminClient()
+  const shopDb = await getShopDataClient(shopId)
 
   const [{ data: pricingRow }, { data: settingsRow }, { data: orderRows }, { data: docRows }] =
     await Promise.all([
-      supabase.from('shop_pricing').select('*').eq('shop_id', shopId).maybeSingle(),
-      supabase.from('shop_settings').select('*').eq('shop_id', shopId).maybeSingle(),
-      supabase
+      central.from('shop_pricing').select('*').eq('shop_id', shopId).maybeSingle(),
+      central.from('shop_settings').select('*').eq('shop_id', shopId).maybeSingle(),
+      shopDb.client
         .from('orders')
         .select('*')
         .eq('shop_id', shopId)
         .order('created_at', { ascending: false })
         .limit(200),
-      supabase
+      shopDb.client
         .from('order_documents')
         .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
         .eq('shop_id', shopId)

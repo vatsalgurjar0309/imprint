@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { getCustomerSession } from '@/lib/auth/customer-session'
-import { mapOrderRows } from '@/lib/shops/mappers'
-import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { loadCustomerOrdersAcrossShops } from '@/lib/shops/customer-orders'
 
 export async function GET(request: NextRequest) {
   const session = await getCustomerSession()
@@ -9,54 +8,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ authenticated: false }, { status: 401 })
   }
 
-  const shopSlug = request.nextUrl.searchParams.get('shop')?.trim().toLowerCase() || null
-  const admin = createSupabaseAdminClient()
-
-  let shopFilterId: string | null = null
-  if (shopSlug) {
-    const { data: sRow } = await admin
-      .from('shops')
-      .select('id')
-      .eq('slug', shopSlug)
-      .maybeSingle()
-    shopFilterId = sRow?.id ?? null
-  }
-
-  let ordersQuery = admin
-    .from('orders')
-    .select('*')
-    .eq('customer_id', session.customerId)
-    .order('created_at', { ascending: false })
-    .limit(100)
-
-  if (shopFilterId) {
-    ordersQuery = ordersQuery.eq('shop_id', shopFilterId)
-  }
-
-  const { data: orderRows } = await ordersQuery
-
-  const orderList = orderRows ?? []
-  const orderIds = orderList.map((o) => o.id)
-  const shopIds = Array.from(new Set(orderList.map((o) => o.shop_id)))
-
-  const [{ data: docRows }, { data: shopRows }] = await Promise.all([
-    orderIds.length > 0
-      ? admin
-          .from('order_documents')
-          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
-          .in('order_id', orderIds)
-      : Promise.resolve({ data: [] }),
-    shopIds.length > 0
-      ? admin.from('shops').select('id, name, slug').in('id', shopIds)
-      : Promise.resolve({ data: [] }),
-  ])
-
-  const shopMap = new Map((shopRows ?? []).map((s) => [s.id, { name: s.name, slug: s.slug }]))
-  const mappedOrders = mapOrderRows(orderList, docRows ?? []).map((order) => ({
-    ...order,
-    shopName: shopMap.get(order.shopId)?.name ?? 'Print Shop',
-    shopSlug: shopMap.get(order.shopId)?.slug ?? '',
-  }))
+  const shopSlug = request.nextUrl.searchParams.get('shop')?.trim().toLowerCase() || undefined
+  const orders = await loadCustomerOrdersAcrossShops(session.phone, shopSlug)
 
   return NextResponse.json({
     authenticated: true,
@@ -66,6 +19,6 @@ export async function GET(request: NextRequest) {
       phone: session.phone,
       phoneVerified: session.phoneVerified,
     },
-    orders: mappedOrders,
+    orders,
   })
 }

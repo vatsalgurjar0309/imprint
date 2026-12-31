@@ -28,6 +28,9 @@ export const DEFAULT_SETTINGS = {
   acceptingOrders: true,
   stapleSupported: true,
   retentionDays: 7 as const,
+  maxFileSizeMb: 50,
+  maxFilesPerOrder: 10,
+  storageQuotaMb: 1024,
 }
 
 export const DEMO_CUSTOMER: CustomerProfile = {

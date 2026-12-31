@@ -1,11 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
-import { createSupabaseServerClient } from '@/lib/supabase/server'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
-/**
- * Strictly resolves shop_id from the authenticated shop owner's membership.
- * Never trusts any client-supplied shopId parameter.
- */
 export async function GET(request: NextRequest) {
   const auth = await requireActiveShopApi()
   if (!auth.ok) {
@@ -20,11 +16,12 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const supabase = await createSupabaseServerClient()
-  const { data, error } = await supabase
+  const shopId = auth.ctx.membership.shopId
+  const shopDb = await getShopDataClient(shopId)
+  const { data, error } = await shopDb.client
     .from('orders')
     .select('id, order_number, shop_id, customer_name, status, estimated_amount, created_at')
-    .eq('shop_id', auth.ctx.membership.shopId)
+    .eq('shop_id', shopId)
     .order('created_at', { ascending: false })
 
   if (error) {
@@ -32,7 +29,7 @@ export async function GET(request: NextRequest) {
   }
 
   return NextResponse.json({
-    shopId: auth.ctx.membership.shopId,
+    shopId,
     shopName: auth.ctx.membership.shop.name,
     orders: data ?? [],
   })

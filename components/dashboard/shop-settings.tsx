@@ -4,22 +4,20 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   Check,
   CheckCircle2,
+  Database,
   HardDrive,
   Loader2,
+  Lock,
+  Send,
   Trash2,
+  UploadCloud,
 } from 'lucide-react'
+import { TwoStepDeleteDialog } from '@/components/dashboard/two-step-delete-dialog'
 import { useStore } from '@/components/store-provider'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { ErrorText, PageHeader, Panel, PanelHeader } from '@/components/section'
 import { formatFileSize } from '@/lib/format'
 import type { RetentionDays } from '@/lib/types'
@@ -61,11 +59,19 @@ const RETENTION_OPTIONS: {
 const PRIVACY_EXPLANATIONS = [
   'Customer documents are stored privately for your shop only while printing.',
   'Files are automatically scheduled for permanent deletion when an order is completed or rejected.',
-  'Once permanently deleted, files are erased from Supabase Storage and cannot be downloaded again.',
-  'You can permanently purge finished order files manually at any time below.',
+  'Deleting files only erases documents from storage — customer details and billing records always stay intact.',
 ]
 
 interface StorageStats {
+  mode: 'dedicated' | 'central'
+  supabaseUrl: string
+  dbBytes: number
+  storageBytes: number
+  totalUsedBytes: number
+  quotaMb: number
+  quotaBytes: number
+  percentUsed: number
+  remainingBytes: number
   activeFileCount: number
   activeBytes: number
   finishedFileCount: number
@@ -79,6 +85,7 @@ interface PurgeConfirmation {
   days?: number
   label: string
   description: string
+  confirmSummary: string
 }
 
 function retentionSentence(days: RetentionDays): string {
@@ -91,8 +98,9 @@ function retentionSentence(days: RetentionDays): string {
 }
 
 function formatBytesToDisplay(bytes: number): string {
-  const kb = Math.max(0, Math.round(bytes / 1024))
-  return bytes <= 0 ? '0 KB' : formatFileSize(kb)
+  if (bytes <= 0) return '0 KB'
+  const kb = Math.max(1, Math.round(bytes / 1024))
+  return formatFileSize(kb)
 }
 
 export function ShopSettings() {
@@ -105,6 +113,7 @@ export function ShopSettings() {
   const [profileAttempted, setProfileAttempted] = useState(false)
   const [profileSaved, setProfileSaved] = useState(false)
   const [retentionSaved, setRetentionSaved] = useState(false)
+  const [limitsSaved, setLimitsSaved] = useState(false)
 
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null)
   const [loadingStats, setLoadingStats] = useState(false)
@@ -112,6 +121,12 @@ export function ShopSettings() {
   const [purging, setPurging] = useState(false)
   const [purgeNotice, setPurgeNotice] = useState('')
   const [purgeError, setPurgeError] = useState('')
+
+  // Contact Admin form for database changes
+  const [showDbRequest, setShowDbRequest] = useState(false)
+  const [dbRequestMsg, setDbRequestMsg] = useState('')
+  const [sendingDbReq, setSendingDbReq] = useState(false)
+  const [dbReqNotice, setDbReqNotice] = useState('')
 
   const loadStorageStats = useCallback(async () => {
     if (!ownerMode) return
@@ -183,15 +198,20 @@ export function ShopSettings() {
       }
       const deletedCount = Number(json.deletedCount ?? 0)
       const freedBytes = Number(json.freedBytes ?? 0)
+      if (json.stats) {
+        setStorageStats(json.stats as StorageStats)
+      } else {
+        await loadStorageStats()
+      }
       setPurgeNotice(
         deletedCount > 0
           ? `Permanently deleted ${deletedCount} ${
               deletedCount === 1 ? 'file' : 'files'
-            } (${formatBytesToDisplay(freedBytes)} freed).`
+            } (${formatBytesToDisplay(freedBytes)} freed). Customer records preserved.`
           : 'No matching files needed deletion.',
       )
       setPurgeConfirm(null)
-      await Promise.all([loadStorageStats(), refreshOrders()])
+      await refreshOrders()
     } catch {
       setPurgeError('Network error while deleting files.')
     } finally {
@@ -199,11 +219,32 @@ export function ShopSettings() {
     }
   }
 
+  async function handleSendDbRequest(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSendingDbReq(true)
+    setDbReqNotice('')
+    try {
+      const res = await fetch('/api/owner/request-db-change', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: dbRequestMsg }),
+      })
+      const json = await res.json()
+      if (res.ok) {
+        setDbReqNotice(json.message || 'Request sent to Platform Admin.')
+        setDbRequestMsg('')
+        setShowDbRequest(false)
+      }
+    } finally {
+      setSendingDbReq(false)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
         title="Settings"
-        description="Manage your shop details, what customers can order, document retention, and permanent file cleanup."
+        description="Manage your shop details, upload limits, storage space, and automatic file cleanup."
       />
 
       <Panel>
@@ -306,17 +347,15 @@ export function ShopSettings() {
 
       <Panel>
         <PanelHeader
-          title="Order acceptance & services"
-          description="Control what is available on your ordering page right now."
+          title="Order acceptance & file upload limits"
+          description="Control ordering availability and how large/many files customers can upload per order."
         />
         <div className="divide-y divide-border">
           <div className="flex items-start justify-between gap-4 px-4 py-4 sm:px-5">
             <div className="min-w-0">
               <p className="text-sm font-medium text-foreground">Accepting orders</p>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                When this is on, customers can submit new orders from your QR page. When
-                it is off, the page shows that the shop is not accepting orders and the
-                submit button is disabled.
+                When this is on, customers can submit new orders from your QR page.
               </p>
               <p
                 className={cn(
@@ -348,8 +387,7 @@ export function ShopSettings() {
             <div className="min-w-0">
               <p className="text-sm font-medium text-foreground">Stapling</p>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                Offer stapling as an optional add-on. The charge per copy is configured on
-                the Pricing Settings page.
+                Offer stapling as an optional add-on. Configure pricing on Pricing Settings.
               </p>
             </div>
             <Switch
@@ -359,15 +397,347 @@ export function ShopSettings() {
               className="mt-0.5"
             />
           </div>
+
+          <div className="px-4 py-4 sm:px-5">
+            <div className="flex items-start gap-2.5">
+              <UploadCloud className="mt-0.5 size-4.5 text-primary" aria-hidden="true" />
+              <div className="flex-1">
+                <p className="text-sm font-medium text-foreground">Customer file upload limits</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Increase or decrease the maximum file size and file count customers can
+                  send per order.
+                </p>
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor="max-file-mb"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Max size per file
+                    </label>
+                    <select
+                      id="max-file-mb"
+                      value={settings.maxFileSizeMb}
+                      onChange={(e) => {
+                        updateSettings({ maxFileSizeMb: Number(e.target.value) })
+                        setLimitsSaved(true)
+                      }}
+                      className="h-9 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      {[10, 25, 50, 75, 100].map((mb) => (
+                        <option key={mb} value={mb}>
+                          {mb} MB per file
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor="max-files-order"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Max files per order
+                    </label>
+                    <select
+                      id="max-files-order"
+                      value={settings.maxFilesPerOrder}
+                      onChange={(e) => {
+                        updateSettings({ maxFilesPerOrder: Number(e.target.value) })
+                        setLimitsSaved(true)
+                      }}
+                      className="h-9 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      {[5, 10, 15, 20, 25].map((cnt) => (
+                        <option key={cnt} value={cnt}>
+                          Up to {cnt} files
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {limitsSaved ? (
+                  <p className="mt-2 inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                    <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                    Upload limits updated immediately
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </div>
         </div>
       </Panel>
 
+      {/* Dedicated Shop Database Status (Admin Approval Required) */}
+      {ownerMode ? (
+        <Panel>
+          <PanelHeader
+            title="Shop Database Connection"
+            description="Your orders and customer files are stored in the Supabase project linked by the Platform Administrator."
+          />
+          <div className="flex flex-col gap-3 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3.5">
+              <div className="flex items-start gap-3">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-info-soft text-primary">
+                  <Database className="size-4.5" aria-hidden="true" />
+                </div>
+                <div>
+                  <p className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    {storageStats?.mode === 'dedicated'
+                      ? 'Dedicated Shop Supabase Connected'
+                      : 'Default Platform Storage'}
+                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      <Lock className="size-3" aria-hidden="true" />
+                      Admin managed
+                    </span>
+                  </p>
+                  <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                    {storageStats?.supabaseUrl || 'Configured by Platform Admin'}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setShowDbRequest((v) => !v)}
+              >
+                Request Database Change
+              </Button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Editing a shop&apos;s Supabase URL or API credentials requires Platform
+              Administrator approval to protect order data. Please contact your Admin or
+              submit a request below.
+            </p>
+
+            {showDbRequest ? (
+              <form
+                onSubmit={handleSendDbRequest}
+                className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
+              >
+                <label
+                  htmlFor="db-change-msg"
+                  className="text-xs font-medium text-foreground"
+                >
+                  Message to Platform Admin (optional details)
+                </label>
+                <Textarea
+                  id="db-change-msg"
+                  rows={2}
+                  value={dbRequestMsg}
+                  onChange={(e) => setDbRequestMsg(e.target.value)}
+                  placeholder="e.g. Please connect my new Supabase project or increase storage quota."
+                  className="bg-card"
+                />
+                <div className="flex items-center gap-2">
+                  <Button type="submit" size="sm" disabled={sendingDbReq} className="gap-1.5">
+                    <Send className="size-3.5" aria-hidden="true" />
+                    {sendingDbReq ? 'Sending…' : 'Send Request to Admin'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowDbRequest(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : null}
+
+            {dbReqNotice ? (
+              <p className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                <CheckCircle2 className="size-3.5" aria-hidden="true" />
+                {dbReqNotice}
+              </p>
+            ) : null}
+          </div>
+        </Panel>
+      ) : null}
+
       <Panel>
         <PanelHeader
-          title="Privacy & automatic file deletion"
-          description="Choose how long completed customer files are kept before permanent deletion, or permanently delete old files now."
+          title="Storage meter, retention & permanent cleanup"
+          description="Monitor how much of your database and file storage is used, and safely erase old customer files."
         />
         <div className="flex flex-col gap-5 p-4 sm:p-5">
+          {ownerMode ? (
+            <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-primary">
+                    <HardDrive className="size-4.5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Database &amp; File Storage Usage
+                    </h3>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Deleting files frees space immediately while keeping all customer
+                      records and billing history intact.
+                    </p>
+                  </div>
+                </div>
+                {loadingStats ? (
+                  <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                ) : null}
+              </div>
+
+              {storageStats ? (
+                <>
+                  {/* Visual Usage Bar */}
+                  <div className="mt-4 rounded-lg border border-border bg-muted/25 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-foreground">
+                        {formatBytesToDisplay(storageStats.totalUsedBytes)} used of{' '}
+                        {formatBytesToDisplay(storageStats.quotaBytes)} ({storageStats.percentUsed}%)
+                      </span>
+                      <span className="font-medium text-success">
+                        {formatBytesToDisplay(storageStats.remainingBytes)} free
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+                      <div
+                        className={cn(
+                          'h-full rounded-full transition-all',
+                          storageStats.percentUsed >= 85
+                            ? 'bg-destructive'
+                            : storageStats.percentUsed >= 65
+                              ? 'bg-warning'
+                              : 'bg-primary',
+                        )}
+                        style={{ width: `${Math.min(100, Math.max(2, storageStats.percentUsed))}%` }}
+                      />
+                    </div>
+                    <p className="mt-2 text-[11px] text-muted-foreground">
+                      Database tables: {formatBytesToDisplay(storageStats.dbBytes)} · Uploaded
+                      files: {formatBytesToDisplay(storageStats.storageBytes)}
+                    </p>
+                  </div>
+
+                  <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+                    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">
+                        Stored customer files
+                      </dt>
+                      <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
+                        {storageStats.activeFileCount} ({formatBytesToDisplay(storageStats.activeBytes)})
+                      </dd>
+                    </div>
+                    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">
+                        Completed / rejected files
+                      </dt>
+                      <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
+                        {storageStats.finishedFileCount} ({formatBytesToDisplay(storageStats.finishedBytes)})
+                      </dd>
+                    </div>
+                    <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">
+                        Expired &amp; ready to purge
+                      </dt>
+                      <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
+                        {storageStats.expiredFileCount} ({formatBytesToDisplay(storageStats.expiredBytes)})
+                      </dd>
+                    </div>
+                  </dl>
+                </>
+              ) : null}
+
+              <div className="mt-4 flex flex-wrap gap-2">
+                {storageStats && storageStats.expiredFileCount > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() =>
+                      setPurgeConfirm({
+                        mode: 'expired',
+                        label: 'Delete expired files',
+                        description: `You are about to permanently erase ${storageStats.expiredFileCount} expired file(s).`,
+                        confirmSummary:
+                          'All expired customer files will be permanently deleted from storage.',
+                      })
+                    }
+                    className="h-9 gap-1.5 px-3"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                    Delete expired ({storageStats.expiredFileCount})
+                  </Button>
+                ) : null}
+
+                {(
+                  [
+                    { days: 1, label: 'Older than 1 day' },
+                    { days: 3, label: 'Older than 3 days' },
+                    { days: 4, label: 'Older than 4 days' },
+                    { days: 7, label: 'Older than 7 days' },
+                  ] as const
+                ).map((item) => (
+                  <Button
+                    key={item.days}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={!storageStats || storageStats.finishedFileCount === 0}
+                    onClick={() =>
+                      setPurgeConfirm({
+                        mode: 'older_than',
+                        days: item.days,
+                        label: `Delete files ${item.label.toLowerCase()}`,
+                        description: `Delete uploaded files from completed or rejected orders ${item.label.toLowerCase()}.`,
+                        confirmSummary: `All finished order files ${item.label.toLowerCase()} will be permanently erased from Supabase Storage.`,
+                      })
+                    }
+                    className="h-9 gap-1.5 px-3"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden="true" />
+                    {item.label}
+                  </Button>
+                ))}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!storageStats || storageStats.finishedFileCount === 0}
+                  onClick={() =>
+                    setPurgeConfirm({
+                      mode: 'older_than',
+                      days: 0,
+                      label: 'Delete all finished order files',
+                      description: `You are about to delete all ${
+                        storageStats?.finishedFileCount ?? 0
+                      } file(s) from completed and rejected orders.`,
+                      confirmSummary:
+                        'Every uploaded file belonging to completed or rejected orders will be permanently deleted. Active queue jobs remain safe.',
+                    })
+                  }
+                  className="h-9 gap-1.5 border-destructive/30 px-3 text-destructive hover:bg-danger-soft hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  Delete all finished files
+                </Button>
+              </div>
+
+              {purgeNotice ? (
+                <p
+                  role="status"
+                  className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-success"
+                >
+                  <CheckCircle2 className="size-4" aria-hidden="true" />
+                  {purgeNotice}
+                </p>
+              ) : null}
+              {purgeError ? (
+                <div className="mt-3">
+                  <ErrorText>{purgeError}</ErrorText>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <fieldset>
             <legend className="text-sm font-semibold text-foreground">
               Auto-delete retention period
@@ -423,144 +793,6 @@ export function ShopSettings() {
             ) : null}
           </div>
 
-          {ownerMode ? (
-            <div className="rounded-xl border border-border bg-card p-4 sm:p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-primary">
-                    <HardDrive className="size-4.5" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <h3 className="text-sm font-semibold text-foreground">
-                      Permanent file cleanup
-                    </h3>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      Permanently erase customer files from completed and rejected orders to
-                      keep storage free. Active orders in your queue are never touched.
-                    </p>
-                  </div>
-                </div>
-                {loadingStats ? (
-                  <Loader2 className="size-4 animate-spin text-muted-foreground" />
-                ) : null}
-              </div>
-
-              {storageStats ? (
-                <dl className="mt-4 grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">
-                      Total stored files
-                    </dt>
-                    <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
-                      {storageStats.activeFileCount} ({formatBytesToDisplay(storageStats.activeBytes)})
-                    </dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">
-                      Completed / rejected files
-                    </dt>
-                    <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
-                      {storageStats.finishedFileCount} ({formatBytesToDisplay(storageStats.finishedBytes)})
-                    </dd>
-                  </div>
-                  <div className="rounded-lg border border-border bg-muted/30 px-3 py-2.5">
-                    <dt className="text-[11px] font-medium text-muted-foreground">
-                      Due for deletion
-                    </dt>
-                    <dd className="tabular mt-0.5 text-sm font-semibold text-foreground">
-                      {storageStats.expiredFileCount} ({formatBytesToDisplay(storageStats.expiredBytes)})
-                    </dd>
-                  </div>
-                </dl>
-              ) : null}
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                {storageStats && storageStats.expiredFileCount > 0 ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() =>
-                      setPurgeConfirm({
-                        mode: 'expired',
-                        label: 'Delete expired files now',
-                        description:
-                          'This permanently deletes all customer files whose retention period has already expired.',
-                      })
-                    }
-                    className="h-9 gap-1.5 px-3"
-                  >
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                    Delete expired ({storageStats.expiredFileCount})
-                  </Button>
-                ) : null}
-
-                {(
-                  [
-                    { days: 1, label: 'Older than 1 day' },
-                    { days: 3, label: 'Older than 3 days' },
-                    { days: 4, label: 'Older than 4 days' },
-                    { days: 7, label: 'Older than 7 days' },
-                  ] as const
-                ).map((item) => (
-                  <Button
-                    key={item.days}
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={!storageStats || storageStats.finishedFileCount === 0}
-                    onClick={() =>
-                      setPurgeConfirm({
-                        mode: 'older_than',
-                        days: item.days,
-                        label: `Permanently delete files ${item.label.toLowerCase()}`,
-                        description: `This permanently deletes all completed or rejected order files from ${item.label.toLowerCase()} out of Supabase Storage.`,
-                      })
-                    }
-                    className="h-9 gap-1.5 px-3"
-                  >
-                    <Trash2 className="size-3.5" aria-hidden="true" />
-                    {item.label}
-                  </Button>
-                ))}
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!storageStats || storageStats.finishedFileCount === 0}
-                  onClick={() =>
-                    setPurgeConfirm({
-                      mode: 'older_than',
-                      days: 0,
-                      label: 'Delete all finished order files',
-                      description:
-                        'This permanently deletes all uploaded files from every completed and rejected order right now. Active queue jobs remain safe.',
-                    })
-                  }
-                  className="h-9 gap-1.5 border-destructive/30 px-3 text-destructive hover:bg-danger-soft hover:text-destructive"
-                >
-                  <Trash2 className="size-3.5" aria-hidden="true" />
-                  Delete all finished files
-                </Button>
-              </div>
-
-              {purgeNotice ? (
-                <p
-                  role="status"
-                  className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-success"
-                >
-                  <CheckCircle2 className="size-4" aria-hidden="true" />
-                  {purgeNotice}
-                </p>
-              ) : null}
-              {purgeError ? (
-                <div className="mt-3">
-                  <ErrorText>{purgeError}</ErrorText>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-
           <div className="rounded-lg border border-border bg-muted/40 p-4">
             <p className="text-sm font-semibold text-foreground">
               How document storage works
@@ -580,52 +812,17 @@ export function ShopSettings() {
         </div>
       </Panel>
 
-      <Dialog
+      <TwoStepDeleteDialog
         open={!!purgeConfirm}
         onOpenChange={(open) => {
-          if (!open && !purging) setPurgeConfirm(null)
+          if (!open) setPurgeConfirm(null)
         }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{purgeConfirm?.label}</DialogTitle>
-            <DialogDescription>{purgeConfirm?.description}</DialogDescription>
-          </DialogHeader>
-          <p className="rounded-lg border border-destructive/20 bg-danger-soft px-3 py-2 text-xs leading-relaxed text-destructive">
-            Permanent deletion cannot be undone. Order records and billing totals are
-            kept for your history.
-          </p>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={purging}
-              onClick={() => setPurgeConfirm(null)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={purging}
-              onClick={executePurge}
-              className="gap-1.5"
-            >
-              {purging ? (
-                <>
-                  <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                  Deleting…
-                </>
-              ) : (
-                <>
-                  <Trash2 className="size-4" aria-hidden="true" />
-                  Delete permanently
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        title={purgeConfirm?.label ?? 'Delete files'}
+        description={purgeConfirm?.description ?? ''}
+        confirmSummary={purgeConfirm?.confirmSummary ?? ''}
+        busy={purging}
+        onConfirm={executePurge}
+      />
     </div>
   )
 }

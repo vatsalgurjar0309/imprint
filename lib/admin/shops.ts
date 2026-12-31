@@ -1,7 +1,9 @@
 import 'server-only'
 
+import { encryptSecret } from '@/lib/crypto/secrets'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import type { ShopStatus } from '@/lib/supabase/database.types'
+import { testShopDatabaseConnection } from '@/lib/supabase/tenant-db'
 
 export interface CreateShopInput {
   name: string
@@ -19,6 +21,12 @@ export interface CreateShopInput {
   passwordSetupMode: 'invite' | 'temporary_password'
   initialPassword?: string
   appOrigin: string
+  dedicatedDatabase?: {
+    supabaseUrl: string
+    publishableKey?: string
+    serviceRoleKey: string
+    storageQuotaMb?: number
+  }
 }
 
 export interface UpdateShopInput {
@@ -202,6 +210,40 @@ export async function createShopWithOwner(
       role: 'owner',
     })
     if (memberErr) throw new Error(memberErr.message)
+
+    // Optionally wire dedicated shop Supabase database if supplied during creation
+    if (
+      input.dedicatedDatabase?.supabaseUrl &&
+      input.dedicatedDatabase?.serviceRoleKey
+    ) {
+      const cleanUrl = input.dedicatedDatabase.supabaseUrl.trim().replace(/\/+$/, '')
+      const cleanKey = input.dedicatedDatabase.serviceRoleKey.trim()
+      const testRes = await testShopDatabaseConnection(cleanUrl, cleanKey)
+      if (!testRes.ok) {
+        throw new Error(`Dedicated Supabase check failed: ${testRes.message}`)
+      }
+      await admin.from('shop_databases').upsert({
+        shop_id: shop.id,
+        supabase_url: cleanUrl,
+        publishable_key: (input.dedicatedDatabase.publishableKey ?? '').trim(),
+        service_role_key_enc: encryptSecret(cleanKey),
+        key_last4: cleanKey.slice(-4),
+        is_active: true,
+        last_verified_at: new Date().toISOString(),
+        last_error: null,
+      })
+      if (input.dedicatedDatabase.storageQuotaMb) {
+        await admin
+          .from('shop_settings')
+          .update({
+            storage_quota_mb: Math.min(
+              1048576,
+              Math.max(100, Math.round(input.dedicatedDatabase.storageQuotaMb)),
+            ),
+          } as never)
+          .eq('shop_id', shop.id)
+      }
+    }
 
     // Audit log
     await admin.from('admin_audit_logs').insert([

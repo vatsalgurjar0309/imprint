@@ -35,10 +35,17 @@ export interface UploadedFileItem {
 
 interface UploadStepProps {
   items: UploadedFileItem[]
+  maxFileSizeMb?: number
+  maxFilesPerOrder?: number
   onChange: (items: UploadedFileItem[]) => void
 }
 
-export function UploadStep({ items, onChange }: UploadStepProps) {
+export function UploadStep({
+  items,
+  maxFileSizeMb = 50,
+  maxFilesPerOrder = 10,
+  onChange,
+}: UploadStepProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [parsing, setParsing] = useState(false)
@@ -58,12 +65,14 @@ export function UploadStep({ items, onChange }: UploadStepProps) {
     }
   }, [previewItem])
 
+  const maxTotalMb = Math.min(500, maxFileSizeMb * maxFilesPerOrder)
+
   async function acceptFiles(fileList: FileList | File[]) {
     const incoming = Array.from(fileList)
     if (incoming.length === 0) return
 
-    if (items.length + incoming.length > MAX_FILES) {
-      setError(`You can upload up to ${MAX_FILES} files per order.`)
+    if (items.length + incoming.length > maxFilesPerOrder) {
+      setError(`You can upload up to ${maxFilesPerOrder} files per order.`)
       return
     }
 
@@ -76,17 +85,17 @@ export function UploadStep({ items, onChange }: UploadStepProps) {
         )
         return
       }
-      if (selectedFile.size > MAX_FILE_MB * 1024 * 1024) {
+      if (selectedFile.size > maxFileSizeMb * 1024 * 1024) {
         setError(
-          `"${selectedFile.name}" is larger than ${MAX_FILE_MB} MB. Please upload a smaller file.`,
+          `"${selectedFile.name}" is larger than ${maxFileSizeMb} MB. Please upload a smaller file.`,
         )
         return
       }
       runningBytes += selectedFile.size
     }
 
-    if (runningBytes > MAX_TOTAL_MB * 1024 * 1024) {
-      setError(`Total combined upload size cannot exceed ${MAX_TOTAL_MB} MB per order.`)
+    if (runningBytes > maxTotalMb * 1024 * 1024) {
+      setError(`Total combined upload size cannot exceed ${maxTotalMb} MB per order.`)
       return
     }
 
@@ -212,7 +221,7 @@ export function UploadStep({ items, onChange }: UploadStepProps) {
               </span>{' '}
               · {formatFileSize(totalSizeKb)}
             </p>
-            {items.length < MAX_FILES ? (
+            {items.length < maxFilesPerOrder ? (
               <Button
                 type="button"
                 variant="outline"
@@ -263,7 +272,7 @@ export function UploadStep({ items, onChange }: UploadStepProps) {
             Browse files
           </span>
           <span className="mt-4 text-xs text-muted-foreground">
-            PDF, DOC, DOCX, JPG, PNG · Up to {MAX_FILES} files ({MAX_FILE_MB} MB per file)
+            PDF, DOC, DOCX, JPG, PNG · Up to {maxFilesPerOrder} files ({maxFileSizeMb} MB per file)
           </span>
         </label>
       )}

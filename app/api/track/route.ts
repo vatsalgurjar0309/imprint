@@ -2,10 +2,12 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { normalizePhone } from '@/lib/format'
 import { mapOrderRows } from '@/lib/shops/mappers'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
 
 /**
  * Public order tracking lookup requiring BOTH order ID and matching 10-digit mobile number.
- * Returns only sanitized status and shop display metadata (never exposes document URLs).
+ * Resolves the order's shop via central routing index and fetches full order details
+ * from that shop's dedicated (or fallback central) Supabase database.
  */
 export async function GET(request: NextRequest) {
   const orderNumber = String(request.nextUrl.searchParams.get('order') ?? '')
@@ -20,32 +22,62 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const admin = createSupabaseAdminClient()
-  const { data: orderRow, error } = await admin
-    .from('orders')
-    .select('*')
+  const central = createSupabaseAdminClient()
+
+  // Locate which shop owns this order_number via central routing index or fallback central orders
+  let targetShopId: string | null = null
+  const { data: idxRow } = await central
+    .from('order_routing_index')
+    .select('shop_id')
     .eq('order_number', orderNumber)
     .eq('customer_phone', phone)
     .maybeSingle()
 
-  if (error || !orderRow) {
+  if (idxRow?.shop_id) {
+    targetShopId = idxRow.shop_id
+  } else {
+    const { data: legacyOrder } = await central
+      .from('orders')
+      .select('shop_id')
+      .eq('order_number', orderNumber)
+      .eq('customer_phone', phone)
+      .maybeSingle()
+    targetShopId = legacyOrder?.shop_id ?? null
+  }
+
+  if (!targetShopId) {
     return NextResponse.json(
       { error: 'No matching order found for that order ID and mobile number.' },
       { status: 404 },
     )
   }
 
-  const [{ data: shopRow }, { data: docRows }] = await Promise.all([
-    admin
+  const shopDb = await getShopDataClient(targetShopId)
+  const [{ data: orderRow }, { data: shopRow }] = await Promise.all([
+    shopDb.client
+      .from('orders')
+      .select('*')
+      .eq('order_number', orderNumber)
+      .eq('customer_phone', phone)
+      .maybeSingle(),
+    central
       .from('shops')
       .select('id, name, slug, address, city, state, pincode, contact_number, operating_hours')
-      .eq('id', orderRow.shop_id)
+      .eq('id', targetShopId)
       .maybeSingle(),
-    admin
-      .from('order_documents')
-      .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
-      .eq('order_id', orderRow.id),
   ])
+
+  if (!orderRow) {
+    return NextResponse.json(
+      { error: 'No matching order found for that order ID and mobile number.' },
+      { status: 404 },
+    )
+  }
+
+  const { data: docRows } = await shopDb.client
+    .from('order_documents')
+    .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
+    .eq('order_id', orderRow.id)
 
   const [mappedOrder] = mapOrderRows([orderRow], docRows ?? [])
 

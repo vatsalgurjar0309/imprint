@@ -11,9 +11,12 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Database,
   Download,
   ExternalLink,
+  HardDrive,
   KeyRound,
+  Loader2,
   RefreshCw,
   ShoppingBag,
   Trash2,
@@ -22,9 +25,18 @@ import {
 import { StatCard } from '@/components/dashboard/stat-card'
 import { PageHeader, Panel, PanelHeader } from '@/components/section'
 import { Button, buttonVariants } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { formatCurrency, formatDate, formatDateTime } from '@/lib/format'
+import { formatCurrency, formatDate, formatDateTime, formatFileSize } from '@/lib/format'
+import type { ShopStorageStats } from '@/lib/storage/stats'
+import { SHOP_SUPABASE_SETUP_SQL } from '@/lib/supabase/shop-setup-sql'
 import { cn } from '@/lib/utils'
 
 export interface ShopDetailData {
@@ -65,6 +77,15 @@ export interface ShopDetailData {
     estimated_amount: number
     created_at: string
   }[]
+  databaseConnection: {
+    supabaseUrl: string
+    publishableKey: string
+    keyLast4: string
+    isActive: boolean
+    lastVerifiedAt: string | null
+    lastError: string | null
+  } | null
+  storageStats: ShopStorageStats
 }
 
 export function ShopDetailView({ data }: { data: ShopDetailData }) {
@@ -93,9 +114,81 @@ export function ShopDetailView({ data }: { data: ShopDetailData }) {
     null,
   )
 
+  // Dedicated Supabase & storage monitor state
+  const [dbConn, setDbConn] = useState(data.databaseConnection)
+  const [storageStats, setStorageStats] = useState(data.storageStats)
+  const [dbUrl, setDbUrl] = useState(data.databaseConnection?.supabaseUrl ?? '')
+  const [dbPubKey, setDbPubKey] = useState(data.databaseConnection?.publishableKey ?? '')
+  const [dbSecretKey, setDbSecretKey] = useState('')
+  const [quotaMb, setQuotaMb] = useState(data.storageStats.quotaMb)
+  const [dbBusy, setDbBusy] = useState(false)
+  const [dbMessage, setDbMessage] = useState<{ ok: boolean; text: string } | null>(null)
+  const [sqlModalOpen, setSqlModalOpen] = useState(false)
+  const [copiedSql, setCopiedSql] = useState(false)
+
   useEffect(() => {
     setOrigin(window.location.origin)
   }, [])
+
+  function fmtBytes(bytes: number) {
+    if (bytes <= 0) return '0 KB'
+    return formatFileSize(Math.max(1, Math.round(bytes / 1024)))
+  }
+
+  async function handleDatabaseAction(action: 'test' | 'save' | 'update_quota') {
+    setDbBusy(true)
+    setDbMessage(null)
+    try {
+      const res = await fetch(`/api/admin/shops/${shop.id}/database`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          supabaseUrl: dbUrl,
+          publishableKey: dbPubKey,
+          serviceRoleKey: dbSecretKey,
+          storageQuotaMb: Number(quotaMb),
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        setDbMessage({ ok: false, text: json.error || json.message || 'Action failed.' })
+        return
+      }
+      if (json.connection) setDbConn(json.connection)
+      if (json.storageStats) setStorageStats(json.storageStats)
+      if (action === 'save') setDbSecretKey('')
+      setDbMessage({
+        ok: true,
+        text: json.message || (action === 'update_quota' ? 'Storage quota updated.' : 'Success!'),
+      })
+      router.refresh()
+    } catch {
+      setDbMessage({ ok: false, text: 'Network error communicating with database endpoint.' })
+    } finally {
+      setDbBusy(false)
+    }
+  }
+
+  async function handleDisconnectDb() {
+    setDbBusy(true)
+    setDbMessage(null)
+    try {
+      const res = await fetch(`/api/admin/shops/${shop.id}/database`, { method: 'DELETE' })
+      const json = await res.json()
+      if (res.ok) {
+        setDbConn(null)
+        setDbUrl('')
+        setDbPubKey('')
+        setDbSecretKey('')
+        if (json.storageStats) setStorageStats(json.storageStats)
+        setDbMessage({ ok: true, text: 'Reverted shop to platform default storage.' })
+        router.refresh()
+      }
+    } finally {
+      setDbBusy(false)
+    }
+  }
 
   const publicUrl = `${origin || 'https://printflow.app'}/shop/${shop.slug}`
 
@@ -600,6 +693,197 @@ export function ShopDetailView({ data }: { data: ShopDetailData }) {
 
       <Panel>
         <PanelHeader
+          title="Dedicated Supabase & Storage Usage"
+          description="Only the Platform Admin can edit a shop's Supabase URL and keys. Run the one-click SQL script in the new Supabase project, then connect it here."
+          actions={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSqlModalOpen(true)}
+              className="h-8 gap-1.5 px-3"
+            >
+              <Database className="size-3.5" aria-hidden="true" />
+              View / Copy Setup SQL
+            </Button>
+          }
+        />
+        <div className="flex flex-col gap-5 p-4 sm:p-5">
+          {/* Live usage meter */}
+          <div className="rounded-xl border border-border bg-muted/25 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="size-4 text-primary" aria-hidden="true" />
+                <span className="text-sm font-semibold text-foreground">
+                  {storageStats.mode === 'dedicated'
+                    ? 'Connected to Dedicated Shop Supabase'
+                    : 'Using Central Platform Supabase'}
+                </span>
+              </div>
+              <span className="tabular text-xs font-semibold text-foreground">
+                {fmtBytes(storageStats.totalUsedBytes)} / {fmtBytes(storageStats.quotaBytes)} (
+                {storageStats.percentUsed}%)
+              </span>
+            </div>
+            <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all',
+                  storageStats.percentUsed >= 85
+                    ? 'bg-destructive'
+                    : storageStats.percentUsed >= 65
+                      ? 'bg-warning'
+                      : 'bg-primary',
+                )}
+                style={{ width: `${Math.min(100, Math.max(2, storageStats.percentUsed))}%` }}
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                DB Tables: {fmtBytes(storageStats.dbBytes)} · Uploaded Files (
+                {storageStats.activeFileCount}): {fmtBytes(storageStats.storageBytes)}
+              </span>
+              <span className="font-medium text-success">
+                {fmtBytes(storageStats.remainingBytes)} empty / free
+              </span>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="db-url" className="text-xs font-medium text-foreground">
+                Supabase Project URL
+              </label>
+              <Input
+                id="db-url"
+                value={dbUrl}
+                onChange={(e) => setDbUrl(e.target.value)}
+                placeholder="https://xxxxx.supabase.co"
+                className="h-9 bg-card font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="db-quota" className="text-xs font-medium text-foreground">
+                Storage Quota Plan
+              </label>
+              <div className="flex gap-2">
+                <select
+                  id="db-quota"
+                  value={quotaMb}
+                  onChange={(e) => setQuotaMb(Number(e.target.value))}
+                  className="h-9 flex-1 rounded-lg border border-input bg-card px-2.5 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+                >
+                  <option value={1024}>1 GB (Free Plan)</option>
+                  <option value={5120}>5 GB</option>
+                  <option value={25600}>25 GB</option>
+                  <option value={102400}>100 GB (Pro Plan)</option>
+                </select>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={dbBusy}
+                  onClick={() => void handleDatabaseAction('update_quota')}
+                  className="h-9"
+                >
+                  Set Quota
+                </Button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="db-pub" className="text-xs font-medium text-foreground">
+                Publishable / Anon Key
+              </label>
+              <Input
+                id="db-pub"
+                value={dbPubKey}
+                onChange={(e) => setDbPubKey(e.target.value)}
+                placeholder="sb_publishable_... or anon key"
+                className="h-9 bg-card font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="db-sec" className="text-xs font-medium text-foreground">
+                Secret / Service Role Key{' '}
+                {dbConn?.keyLast4 ? (
+                  <span className="font-normal text-muted-foreground">
+                    (saved ending in ••••{dbConn.keyLast4})
+                  </span>
+                ) : null}
+              </label>
+              <Input
+                id="db-sec"
+                type="password"
+                value={dbSecretKey}
+                onChange={(e) => setDbSecretKey(e.target.value)}
+                placeholder={
+                  dbConn?.keyLast4
+                    ? 'Leave blank to keep saved key'
+                    : 'Paste secret / service_role key'
+                }
+                className="h-9 bg-card font-mono text-xs"
+              />
+            </div>
+          </div>
+
+          {dbMessage ? (
+            <p
+              className={cn(
+                'flex items-center gap-1.5 text-xs font-medium',
+                dbMessage.ok ? 'text-success' : 'text-destructive',
+              )}
+            >
+              {dbMessage.ok ? (
+                <CheckCircle2 className="size-4" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="size-4" aria-hidden="true" />
+              )}
+              {dbMessage.text}
+            </p>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={dbBusy || !dbUrl}
+              onClick={() => void handleDatabaseAction('test')}
+              className="h-9 gap-1.5"
+            >
+              {dbBusy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              Test Connection
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={dbBusy || !dbUrl}
+              onClick={() => void handleDatabaseAction('save')}
+              className="h-9 gap-1.5"
+            >
+              Save Dedicated Supabase
+            </Button>
+            {dbConn ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={dbBusy}
+                onClick={() => void handleDisconnectDb()}
+                className="h-9 text-destructive hover:bg-danger-soft hover:text-destructive"
+              >
+                Revert to Default
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </Panel>
+
+      <Panel>
+        <PanelHeader
           title="Recent Shop Orders"
           description="Latest orders recorded for this shop (read-only platform view)."
         />
@@ -640,6 +924,41 @@ export function ShopDetailView({ data }: { data: ShopDetailData }) {
           </div>
         )}
       </Panel>
+
+      <Dialog open={sqlModalOpen} onOpenChange={setSqlModalOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>One-Click Dedicated Shop Supabase SQL</DialogTitle>
+            <DialogDescription>
+              Copy and run this single SQL script inside the new shop&apos;s Supabase SQL
+              Editor to create all customer/order tables, private storage bucket, and
+              storage meter RPC.
+            </DialogDescription>
+          </DialogHeader>
+          <pre className="max-h-[380px] overflow-auto rounded-lg border border-border bg-muted p-3 font-mono text-[11px] leading-relaxed text-foreground">
+            {SHOP_SUPABASE_SETUP_SQL}
+          </pre>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={async () => {
+                await navigator.clipboard.writeText(SHOP_SUPABASE_SETUP_SQL)
+                setCopiedSql(true)
+                window.setTimeout(() => setCopiedSql(false), 2000)
+              }}
+              className="gap-1.5"
+            >
+              {copiedSql ? (
+                <Check className="size-4 text-success" aria-hidden="true" />
+              ) : (
+                <Copy className="size-4" aria-hidden="true" />
+              )}
+              {copiedSql ? 'Copied SQL' : 'Copy Setup SQL'}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

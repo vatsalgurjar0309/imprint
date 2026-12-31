@@ -9,14 +9,34 @@ import { normalizePhone } from '@/lib/format'
 import { mapOrderRows } from '@/lib/shops/mappers'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
+import { getShopDataClient } from '@/lib/supabase/tenant-db'
+import type { Order } from '@/lib/types'
 
 const SMS_OTP_ENABLED = process.env.NEXT_PUBLIC_SMS_OTP_ENABLED === 'true'
 
-/**
- * GET /api/customer/session?shopId=...
- * Returns the currently signed-in customer (if any) and their previous orders
- * strictly for the requested shop (or all shops if shopId is omitted for /account).
- */
+async function loadShopScopedOrders(shopId: string, phone: string): Promise<Order[]> {
+  const shopDb = await getShopDataClient(shopId)
+  const { data: orderRows } = await shopDb.client
+    .from('orders')
+    .select('*')
+    .eq('shop_id', shopId)
+    .eq('customer_phone', phone)
+    .order('created_at', { ascending: false })
+    .limit(50)
+
+  const list = orderRows ?? []
+  const orderIds = list.map((o) => o.id)
+  const { data: docRows } =
+    orderIds.length > 0
+      ? await shopDb.client
+          .from('order_documents')
+          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
+          .in('order_id', orderIds)
+      : { data: [] }
+
+  return mapOrderRows(list, docRows ?? [])
+}
+
 export async function GET(request: NextRequest) {
   const session = await getCustomerSession()
   if (!session) {
@@ -24,29 +44,9 @@ export async function GET(request: NextRequest) {
   }
 
   const shopId = request.nextUrl.searchParams.get('shopId')?.trim() || null
-  const admin = createSupabaseAdminClient()
-
-  let query = admin
-    .from('orders')
-    .select('*')
-    .eq('customer_id', session.customerId)
-    .order('created_at', { ascending: false })
-    .limit(50)
-
-  if (shopId) {
-    query = query.eq('shop_id', shopId)
-  }
-
-  const { data: orderRows } = await query
-  const orderIds = (orderRows ?? []).map((o) => o.id)
-
-  const { data: docRows } =
-    orderIds.length > 0
-      ? await admin
-          .from('order_documents')
-          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
-          .in('order_id', orderIds)
-      : { data: [] }
+  const orders = shopId
+    ? await loadShopScopedOrders(shopId, session.phone)
+    : []
 
   return NextResponse.json({
     authenticated: true,
@@ -56,15 +56,10 @@ export async function GET(request: NextRequest) {
       phone: session.phone,
       phoneVerified: session.phoneVerified,
     },
-    orders: mapOrderRows(orderRows ?? [], docRows ?? []),
+    orders,
   })
 }
 
-/**
- * POST /api/customer/session
- * Signs in or registers a customer with Name + 10-digit Mobile Number.
- * When NEXT_PUBLIC_SMS_OTP_ENABLED=true, requires a matching Supabase Phone Auth OTP session.
- */
 export async function POST(request: NextRequest) {
   let body: Record<string, unknown>
   try {
@@ -110,9 +105,9 @@ export async function POST(request: NextRequest) {
     )
   }
 
-  const admin = createSupabaseAdminClient()
+  const central = createSupabaseAdminClient()
 
-  const { data: existing } = await admin
+  const { data: existing } = await central
     .from('customers')
     .select('id, user_id, phone_verified')
     .eq('phone_number', phone)
@@ -121,7 +116,7 @@ export async function POST(request: NextRequest) {
   let customerId: string
   if (existing) {
     customerId = existing.id
-    await admin
+    await central
       .from('customers')
       .update({
         full_name: name,
@@ -132,7 +127,7 @@ export async function POST(request: NextRequest) {
       })
       .eq('id', customerId)
   } else {
-    const { data: inserted, error: insErr } = await admin
+    const { data: inserted, error: insErr } = await central
       .from('customers')
       .insert({
         user_id: authUserId,
@@ -153,27 +148,7 @@ export async function POST(request: NextRequest) {
     customerId = inserted.id
   }
 
-  // Fetch this customer's previous orders for this particular shop (or all if no shopId)
-  let orderQuery = admin
-    .from('orders')
-    .select('*')
-    .eq('customer_id', customerId)
-    .order('created_at', { ascending: false })
-    .limit(50)
-
-  if (shopId) {
-    orderQuery = orderQuery.eq('shop_id', shopId)
-  }
-
-  const { data: orderRows } = await orderQuery
-  const orderIds = (orderRows ?? []).map((o) => o.id)
-  const { data: docRows } =
-    orderIds.length > 0
-      ? await admin
-          .from('order_documents')
-          .select('id, order_id, original_filename, file_size, page_count, deleted_at, deletion_scheduled_at')
-          .in('order_id', orderIds)
-      : { data: [] }
+  const orders = shopId ? await loadShopScopedOrders(shopId, phone) : []
 
   const token = encodeCustomerSessionToken({
     customerId,
@@ -191,7 +166,7 @@ export async function POST(request: NextRequest) {
       phone,
       phoneVerified: phoneVerified || Boolean(existing?.phone_verified),
     },
-    orders: mapOrderRows(orderRows ?? [], docRows ?? []),
+    orders,
   })
 
   const cookieOpts = buildCustomerSessionCookieOptions()

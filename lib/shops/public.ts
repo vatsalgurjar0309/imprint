@@ -71,10 +71,18 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
       .maybeSingle(),
     supabase
       .from('shop_settings')
-      .select('accepting_orders, staple_supported, retention_days')
+      .select('*')
       .eq('shop_id', activeShop.id)
       .maybeSingle(),
   ])
+
+  const extendedSettings = settingsRow as
+    | (typeof settingsRow & {
+        max_file_size_mb?: number
+        max_files_per_order?: number
+        storage_quota_mb?: number
+      })
+    | null
 
   const fullAddress = [
     activeShop.address,
@@ -112,6 +120,9 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
         acceptingOrders: settingsRow?.accepting_orders ?? true,
         stapleSupported: settingsRow?.staple_supported ?? true,
         retentionDays: (settingsRow?.retention_days ?? 7) as RetentionDays,
+        maxFileSizeMb: Number(extendedSettings?.max_file_size_mb ?? 50),
+        maxFilesPerOrder: Number(extendedSettings?.max_files_per_order ?? 10),
+        storageQuotaMb: Number(extendedSettings?.storage_quota_mb ?? 1024),
       },
       orders: [],
     },

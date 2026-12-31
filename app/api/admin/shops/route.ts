@@ -92,6 +92,15 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  const customUrl =
+    typeof body.supabaseUrl === 'string' ? body.supabaseUrl.trim() : ''
+  const customServiceKey =
+    typeof body.serviceRoleKey === 'string' ? body.serviceRoleKey.trim() : ''
+  const customPublishableKey =
+    typeof body.publishableKey === 'string' ? body.publishableKey.trim() : ''
+  const customQuotaMb =
+    typeof body.storageQuotaMb === 'number' ? body.storageQuotaMb : undefined
+
   try {
     const appOrigin =
       process.env.NEXT_PUBLIC_APP_URL || new URL(request.url).origin
@@ -116,6 +125,16 @@ export async function POST(request: NextRequest) {
         initialPassword:
           typeof body.initialPassword === 'string' ? body.initialPassword : undefined,
         appOrigin,
+        ...(customUrl && customServiceKey
+          ? {
+              dedicatedDatabase: {
+                supabaseUrl: customUrl,
+                publishableKey: customPublishableKey,
+                serviceRoleKey: customServiceKey,
+                storageQuotaMb: customQuotaMb,
+              },
+            }
+          : {}),
       },
       auth.ctx.userId,
     )

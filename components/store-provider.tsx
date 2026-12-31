@@ -176,6 +176,18 @@ export function StoreProvider({
           void refreshOrders()
         },
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'order_routing_index',
+          filter: `shop_id=eq.${shop.id}`,
+        },
+        () => {
+          void refreshOrders()
+        },
+      )
       .subscribe()
 
     return () => {

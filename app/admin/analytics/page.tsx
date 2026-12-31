@@ -11,24 +11,44 @@ export default async function AdminAnalyticsPage() {
   await requireSuperAdminPage()
   const admin = createSupabaseAdminClient()
 
-  const [{ data: shops }, { data: orders }] = await Promise.all([
+  const [{ data: shops }, { data: routingOrders }, { data: legacyOrders }] = await Promise.all([
     admin
       .from('shops')
       .select('id, shop_code, name, status')
       .neq('status', 'deleted'),
     admin
+      .from('order_routing_index')
+      .select('order_number, shop_id, status, estimated_amount, created_at'),
+    admin
       .from('orders')
-      .select('id, shop_id, status, estimated_amount, final_amount, created_at'),
+      .select('order_number, shop_id, status, estimated_amount, final_amount, created_at'),
   ])
 
   const allShops = shops ?? []
-  const allOrders = orders ?? []
+  const mergedOrderMap = new Map<
+    string,
+    { shop_id: string; status: string; amount: number; created_at: string }
+  >()
+  for (const o of legacyOrders ?? []) {
+    mergedOrderMap.set(o.order_number, {
+      shop_id: o.shop_id,
+      status: o.status,
+      amount: Number(o.final_amount ?? o.estimated_amount),
+      created_at: o.created_at,
+    })
+  }
+  for (const o of routingOrders ?? []) {
+    mergedOrderMap.set(o.order_number, {
+      shop_id: o.shop_id,
+      status: o.status,
+      amount: Number(o.estimated_amount),
+      created_at: o.created_at,
+    })
+  }
+  const allOrders = Array.from(mergedOrderMap.values())
 
   const completedOrders = allOrders.filter((o) => o.status === 'completed')
-  const totalRevenue = completedOrders.reduce(
-    (sum, o) => sum + Number(o.final_amount ?? o.estimated_amount),
-    0,
-  )
+  const totalRevenue = completedOrders.reduce((sum, o) => sum + o.amount, 0)
 
   const now = Date.now()
   const dayMs = 24 * 60 * 60 * 1000
@@ -51,10 +71,7 @@ export default async function AdminAnalyticsPage() {
     .map((s) => {
       const sOrders = allOrders.filter((o) => o.shop_id === s.id)
       const sCompleted = sOrders.filter((o) => o.status === 'completed')
-      const revenue = sCompleted.reduce(
-        (sum, o) => sum + Number(o.final_amount ?? o.estimated_amount),
-        0,
-      )
+      const revenue = sCompleted.reduce((sum, o) => sum + o.amount, 0)
       return {
         ...s,
         totalOrders: sOrders.length,

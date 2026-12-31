@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { requireActiveShopApi } from '@/lib/auth/session'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
-import type { Database } from '@/lib/supabase/database.types'
 
 export async function PATCH(request: NextRequest) {
   const auth = await requireActiveShopApi()
@@ -14,6 +13,21 @@ export async function PATCH(request: NextRequest) {
     body = await request.json()
   } catch {
     return NextResponse.json({ error: 'Invalid JSON request.' }, { status: 400 })
+  }
+
+  // Strictly block shop owners from modifying Supabase DB credentials or quotas directly
+  if (
+    body.supabaseUrl !== undefined ||
+    body.serviceRoleKey !== undefined ||
+    body.storageQuotaMb !== undefined
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          'Database URL and storage quota changes require Super Admin approval. Please contact the platform administrator.',
+      },
+      { status: 403 },
+    )
   }
 
   const shopId = auth.ctx.membership.shopId
@@ -45,7 +59,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ ok: true })
   }
 
-  const settingsPatch: Database['public']['Tables']['shop_settings']['Update'] = {}
+  const settingsPatch: Record<string, unknown> = {}
   if (typeof body.acceptingOrders === 'boolean') {
     settingsPatch.accepting_orders = body.acceptingOrders
   }
@@ -63,6 +77,26 @@ export async function PATCH(request: NextRequest) {
     settingsPatch.retention_days = body.retentionDays
     settingsPatch.immediate_deletion = body.retentionDays === 0
   }
+  if (typeof body.maxFileSizeMb === 'number') {
+    const cleanMb = Math.round(body.maxFileSizeMb)
+    if (cleanMb < 5 || cleanMb > 100) {
+      return NextResponse.json(
+        { error: 'Max file upload size must be between 5 MB and 100 MB.' },
+        { status: 400 },
+      )
+    }
+    settingsPatch.max_file_size_mb = cleanMb
+  }
+  if (typeof body.maxFilesPerOrder === 'number') {
+    const cleanCount = Math.round(body.maxFilesPerOrder)
+    if (cleanCount < 1 || cleanCount > 25) {
+      return NextResponse.json(
+        { error: 'Max files per order must be between 1 and 25.' },
+        { status: 400 },
+      )
+    }
+    settingsPatch.max_files_per_order = cleanCount
+  }
 
   if (Object.keys(settingsPatch).length === 0) {
     return NextResponse.json({ error: 'No valid settings supplied.' }, { status: 400 })
@@ -70,7 +104,7 @@ export async function PATCH(request: NextRequest) {
 
   const { error } = await admin
     .from('shop_settings')
-    .update(settingsPatch)
+    .update(settingsPatch as never)
     .eq('shop_id', shopId)
 
   if (error) {
