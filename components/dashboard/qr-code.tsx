@@ -17,7 +17,7 @@ import {
 import { PageHeader, Panel, PanelHeader } from '@/components/section'
 
 export function QrCodePage() {
-  const { shop } = useStore()
+  const { shop, settings } = useStore()
   const [origin, setOrigin] = useState('')
   const [copied, setCopied] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
@@ -205,6 +205,20 @@ export function QrCodePage() {
                 Place the poster where customers can see it before they reach the counter.
                 Scanning opens your shop page directly — no app or login required.
               </p>
+
+              {settings.requirePresenceCheck && settings.counterPin ? (
+                <div className="rounded-lg border border-primary/25 bg-info-soft px-3.5 py-2.5 text-xs">
+                  <span className="font-medium text-foreground">
+                    Today&apos;s Counter Code:{' '}
+                  </span>
+                  <span className="font-mono text-sm font-bold tracking-widest text-primary">
+                    {settings.counterPin}
+                  </span>
+                  <p className="mt-0.5 text-muted-foreground">
+                    Customers whose GPS is unavailable indoors can enter this 4-digit code.
+                  </p>
+                </div>
+              ) : null}
               <p role="status" aria-live="polite" className="sr-only">
                 {copied ? 'Shop link copied to clipboard' : ''}
               </p>

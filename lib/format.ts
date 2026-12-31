@@ -51,13 +51,22 @@ export function relativeTime(timestamp: number, now: number = Date.now()): strin
 }
 
 export function formatPhone(phone: string): string {
-  const digits = phone.replace(/\D/g, '')
+  const digits = normalizePhone(phone)
   if (digits.length === 10) return `${digits.slice(0, 5)} ${digits.slice(5)}`
   return phone
 }
 
+/**
+ * Accepts 10-digit Indian mobile numbers with or without leading 0 or +91 / 91
+ * (e.g. "9876543210", "+91 9876543210", "+919876543210", "09876543210").
+ * Returns the 10-digit normalized mobile string, or '' if malformed.
+ */
 export function normalizePhone(phone: string): string {
-  return phone.replace(/\D/g, '').slice(-10)
+  const digits = phone.replace(/\D/g, '')
+  if (digits.length === 10) return digits
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1)
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2)
+  return digits.length > 10 ? '' : digits
 }
 
 export function isValidPhone(phone: string): boolean {

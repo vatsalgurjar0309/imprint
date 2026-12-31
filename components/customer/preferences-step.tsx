@@ -18,6 +18,7 @@ interface PreferencesStepProps {
   preferences: PreferenceDraft
   onChange: (patch: Partial<PreferenceDraft>) => void
   document: PrintDocument | null
+  documents?: PrintDocument[]
   pricing: Pricing
   settings: ShopSettings
 }
@@ -125,14 +126,38 @@ export function PreferencesStep({
   preferences,
   onChange,
   document,
+  documents,
   pricing,
   settings,
 }: PreferencesStepProps) {
   const pages = document?.pages ?? 0
+  const fileList = documents && documents.length > 0 ? documents : document ? [document] : []
+  const multiFile = fileList.length > 1
+
   const selectedCustomPages =
-    document && preferences.pageSelection === 'custom'
+    document && preferences.pageSelection === 'custom' && !multiFile
       ? parsePageRange(document.pages, preferences.pageRange)
       : []
+
+  function getFileSpec(index: number) {
+    return (
+      preferences.fileRanges?.[index] ?? {
+        pageSelection: 'all' as const,
+        pageRange: '',
+      }
+    )
+  }
+
+  function updateFileSpec(
+    index: number,
+    patch: { pageSelection?: 'all' | 'custom'; pageRange?: string },
+  ) {
+    const next = fileList.map((_, i) => {
+      const curr = getFileSpec(i)
+      return i === index ? { ...curr, ...patch } : curr
+    })
+    onChange({ fileRanges: next })
+  }
 
   const paperOptions: { value: PaperSize; label: string }[] = [
     { value: 'a4', label: 'A4' },
@@ -275,30 +300,121 @@ export function PreferencesStep({
                 />
               </div>
               {preferences.pageSelection === 'custom' ? (
-                <div className="mt-3">
-                  <Input
-                    value={preferences.pageRange}
-                    onChange={(event) =>
-                      onChange({ pageRange: event.target.value.slice(0, 60) })
-                    }
-                    placeholder="e.g. 1-5, 8, 11-12"
-                    aria-label="Custom page range"
-                    aria-invalid={selectedCustomPages.length === 0}
-                    className="h-10 max-w-xs bg-card"
-                  />
-                  {selectedCustomPages.length > 0 ? (
-                    <p className="mt-1.5 text-xs text-muted-foreground">
-                      {selectedCustomPages.length} of {pages}{' '}
-                      {pages === 1 ? 'page' : 'pages'} selected
-                    </p>
-                  ) : (
-                    <div className="mt-1.5">
-                      <ErrorText>
-                        Enter page numbers between 1 and {pages}, like 1-5 or 8.
-                      </ErrorText>
-                    </div>
-                  )}
-                </div>
+                multiFile ? (
+                  <div className="mt-3 flex flex-col gap-2.5">
+                    {fileList.map((f, idx) => {
+                      const spec = getFileSpec(idx)
+                      const customIds =
+                        spec.pageSelection === 'custom'
+                          ? parsePageRange(f.pages, spec.pageRange)
+                          : []
+                      const invalidRange =
+                        spec.pageSelection === 'custom' && customIds.length === 0
+
+                      return (
+                        <div
+                          key={f.id ?? `${f.name}-${idx}`}
+                          className="rounded-lg border border-border bg-muted/30 p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="min-w-0 truncate text-xs font-semibold text-foreground">
+                              {idx + 1}. {f.name}{' '}
+                              <span className="font-normal text-muted-foreground">
+                                ({f.pages}p)
+                              </span>
+                            </p>
+                            <div className="inline-flex rounded-md border border-border bg-card p-0.5 text-xs">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateFileSpec(idx, {
+                                    pageSelection: 'all',
+                                    pageRange: '',
+                                  })
+                                }
+                                className={cn(
+                                  'rounded px-2 py-0.5 font-medium transition-colors',
+                                  spec.pageSelection === 'all'
+                                    ? 'bg-primary text-primary-foreground'
+                                    : 'text-muted-foreground hover:text-foreground',
+                                )}
+                              >
+                                All ({f.pages})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateFileSpec(idx, { pageSelection: 'custom' })
+                                }
+                                className={cn(
+                                  'rounded px-2 py-0.5 font-medium transition-colors',
+                                  spec.pageSelection === 'custom'
+                                    ? 'bg-primary text-primary-foreground'
+                                    : 'text-muted-foreground hover:text-foreground',
+                                )}
+                              >
+                                Custom
+                              </button>
+                            </div>
+                          </div>
+
+                          {spec.pageSelection === 'custom' ? (
+                            <div className="mt-2">
+                              <Input
+                                value={spec.pageRange}
+                                onChange={(event) =>
+                                  updateFileSpec(idx, {
+                                    pageRange: event.target.value.slice(0, 60),
+                                  })
+                                }
+                                placeholder={`e.g. 1-${Math.min(3, f.pages)}`}
+                                aria-label={`Custom page range for ${f.name}`}
+                                aria-invalid={invalidRange}
+                                className="h-9 bg-card text-xs"
+                              />
+                              {customIds.length > 0 ? (
+                                <p className="mt-1 text-[11px] text-muted-foreground">
+                                  {customIds.length} of {f.pages} pages selected
+                                </p>
+                              ) : (
+                                <div className="mt-1">
+                                  <ErrorText>
+                                    Enter pages between 1 and {f.pages} (e.g. 1-3, 5).
+                                  </ErrorText>
+                                </div>
+                              )}
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <div className="mt-3">
+                    <Input
+                      value={preferences.pageRange}
+                      onChange={(event) =>
+                        onChange({ pageRange: event.target.value.slice(0, 60) })
+                      }
+                      placeholder="e.g. 1-5, 8, 11-12"
+                      aria-label="Custom page range"
+                      aria-invalid={selectedCustomPages.length === 0}
+                      className="h-10 max-w-xs bg-card"
+                    />
+                    {selectedCustomPages.length > 0 ? (
+                      <p className="mt-1.5 text-xs text-muted-foreground">
+                        {selectedCustomPages.length} of {pages}{' '}
+                        {pages === 1 ? 'page' : 'pages'} selected
+                      </p>
+                    ) : (
+                      <div className="mt-1.5">
+                        <ErrorText>
+                          Enter page numbers between 1 and {pages}, like 1-5 or 8.
+                        </ErrorText>
+                      </div>
+                    )}
+                  </div>
+                )
               ) : null}
             </>
           )}

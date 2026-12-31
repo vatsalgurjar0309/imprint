@@ -18,6 +18,7 @@ interface PrepareFileInput {
  */
 export async function POST(request: NextRequest) {
   let body: {
+    orderId?: string
     shopId?: string
     shopSlug?: string
     files?: PrepareFileInput[]
@@ -27,6 +28,13 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON request.' }, { status: 400 })
   }
+
+  const uuidRegex =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  const requestedOrderId =
+    typeof body.orderId === 'string' && uuidRegex.test(body.orderId.trim())
+      ? body.orderId.trim()
+      : null
 
   const shopIdRaw = typeof body.shopId === 'string' ? body.shopId.trim() : ''
   const shopSlugRaw =
@@ -114,37 +122,34 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const orderId = crypto.randomUUID()
+  const orderId = requestedOrderId || crypto.randomUUID()
   const shopDb = await getShopDataClient(shop.id)
 
-  const uploadTargets: {
-    name: string
-    storagePath: string
-    signedUrl: string
-    token: string
-  }[] = []
+  const signedResults = await Promise.all(
+    files.map(async (f) => {
+      const ext = fileExtension(f.name) || 'bin'
+      const storagePath = `${shop.id}/${orderId}/${crypto.randomUUID()}.${ext}`
+      const { data, error } = await shopDb.client.storage
+        .from('order-documents')
+        .createSignedUploadUrl(storagePath)
+      return { name: f.name, storagePath, data, error }
+    }),
+  )
 
-  for (const f of files) {
-    const ext = fileExtension(f.name) || 'bin'
-    const storagePath = `${shop.id}/${orderId}/${crypto.randomUUID()}.${ext}`
-    const { data, error } = await shopDb.client.storage
-      .from('order-documents')
-      .createSignedUploadUrl(storagePath)
-
-    if (error || !data) {
-      return NextResponse.json(
-        { error: error?.message || 'Unable to prepare storage upload for this shop.' },
-        { status: 500 },
-      )
-    }
-
-    uploadTargets.push({
-      name: f.name,
-      storagePath,
-      signedUrl: data.signedUrl,
-      token: data.token,
-    })
+  const failed = signedResults.find((r) => r.error || !r.data)
+  if (failed) {
+    return NextResponse.json(
+      { error: failed.error?.message || 'Unable to prepare storage upload for this shop.' },
+      { status: 500 },
+    )
   }
+
+  const uploadTargets = signedResults.map((r) => ({
+    name: r.name,
+    storagePath: r.storagePath,
+    signedUrl: r.data!.signedUrl,
+    token: r.data!.token,
+  }))
 
   return NextResponse.json({
     orderId,

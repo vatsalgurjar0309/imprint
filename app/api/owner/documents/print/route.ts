@@ -44,12 +44,20 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Order not found for your shop.' }, { status: 404 })
   }
 
-  const { data: docRows } = await shopDb.client
-    .from('order_documents')
-    .select('id, storage_path, original_filename, mime_type, deleted_at')
-    .eq('order_id', orderRow.id)
-    .eq('shop_id', shopId)
-    .order('created_at', { ascending: true })
+  const [{ data: docRows }, { data: itemRow }] = await Promise.all([
+    shopDb.client
+      .from('order_documents')
+      .select('id, storage_path, original_filename, mime_type, deleted_at')
+      .eq('order_id', orderRow.id)
+      .eq('shop_id', shopId)
+      .order('created_at', { ascending: true }),
+    shopDb.client
+      .from('order_items')
+      .select('metadata')
+      .eq('order_id', orderRow.id)
+      .limit(1)
+      .maybeSingle(),
+  ])
 
   const activeDocs = (docRows ?? []).filter((d) => !d.deleted_at)
   if (activeDocs.length === 0) {
@@ -59,11 +67,22 @@ export async function GET(request: NextRequest) {
     )
   }
 
+  const rawMeta = (itemRow?.metadata ?? {}) as {
+    filePageRanges?: {
+      pageSelection?: 'all' | 'custom'
+      pageRange?: string
+    }[]
+  }
+  const perFileRanges = Array.isArray(rawMeta.filePageRanges)
+    ? rawMeta.filePageRanges
+    : null
+
   const [baseW, baseH] = PAPER_DIMS[orderRow.paper_size] ?? PAPER_DIMS.a4
   const stagingDoc = await PDFDocument.create()
   const skippedWordFiles: string[] = []
 
-  for (const doc of activeDocs) {
+  for (let docIdx = 0; docIdx < activeDocs.length; docIdx += 1) {
+    const doc = activeDocs[docIdx]
     const ext = fileExtension(doc.original_filename)
     if (ext === 'doc' || ext === 'docx') {
       skippedWordFiles.push(doc.original_filename)
@@ -76,6 +95,7 @@ export async function GET(request: NextRequest) {
 
     if (dlErr || !blob) continue
     const bytes = new Uint8Array(await blob.arrayBuffer())
+    const fileRangeSpec = perFileRanges?.[docIdx]
 
     if (isImageFile(doc.original_filename)) {
       const img =
@@ -102,7 +122,23 @@ export async function GET(request: NextRequest) {
       try {
         const srcPdf = await PDFDocument.load(bytes, { ignoreEncryption: true })
         const srcPages = srcPdf.getPages()
-        for (const srcPage of srcPages) {
+
+        let allowedIndices: number[]
+        if (
+          fileRangeSpec?.pageSelection === 'custom' &&
+          typeof fileRangeSpec.pageRange === 'string' &&
+          fileRangeSpec.pageRange.trim()
+        ) {
+          allowedIndices = parsePageRange(srcPages.length, fileRangeSpec.pageRange).map(
+            (n) => n - 1,
+          )
+        } else {
+          allowedIndices = srcPages.map((_, idx) => idx)
+        }
+
+        for (const pIdx of allowedIndices) {
+          const srcPage = srcPages[pIdx]
+          if (!srcPage) continue
           const { width: srcW, height: srcH } = srcPage.getSize()
           const isLandscape = srcW > srcH
           const pageW = isLandscape ? baseH : baseW
@@ -140,7 +176,7 @@ export async function GET(request: NextRequest) {
   }
 
   const chosenIndices =
-    orderRow.page_selection === 'custom' && orderRow.page_range
+    !perFileRanges && orderRow.page_selection === 'custom' && orderRow.page_range
       ? parsePageRange(totalStagedPages, orderRow.page_range).map((n) => n - 1)
       : Array.from({ length: totalStagedPages }, (_, i) => i)
 

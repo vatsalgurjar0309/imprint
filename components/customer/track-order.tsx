@@ -141,13 +141,13 @@ export function TrackOrder({ initialOrderId }: { initialOrderId?: string }) {
                 <Input
                   id="track-phone"
                   type="tel"
-                  inputMode="numeric"
+                  inputMode="tel"
                   autoComplete="tel"
                   value={phone}
                   onChange={(event) =>
-                    setPhone(event.target.value.replace(/\D/g, '').slice(0, 10))
+                    setPhone(event.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16))
                   }
-                  placeholder="10-digit mobile number"
+                  placeholder="10-digit number or +91 9876543210"
                   aria-invalid={!!error}
                   className="h-10 bg-card"
                 />

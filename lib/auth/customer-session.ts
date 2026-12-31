@@ -14,6 +14,7 @@ export interface CustomerSessionPayload {
   phone: string
   name: string
   phoneVerified: boolean
+  presenceShopIds?: string[]
   exp: number
 }
 

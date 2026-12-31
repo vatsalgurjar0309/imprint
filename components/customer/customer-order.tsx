@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
   ArrowRight,
@@ -43,6 +43,7 @@ import {
 import { calculatePrice, parsePageRange } from '@/lib/pricing'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
 import type {
+  FilePagePreference,
   Order,
   PreferenceDraft,
   PrintDocument,
@@ -57,6 +58,7 @@ const DEFAULT_DRAFT: PreferenceDraft = {
   copies: 1,
   pageSelection: 'all',
   pageRange: '',
+  fileRanges: [],
   collate: false,
   staple: false,
 }
@@ -68,6 +70,33 @@ export interface SignedInCustomer {
   name: string
   phone: string
   phoneVerified: boolean
+  presenceShopIds?: string[]
+}
+
+interface UploadedDocMeta {
+  storagePath: string
+  originalFilename: string
+  fileSize: number
+  mimeType: string
+  pageCount: number
+}
+
+function requestBrowserLocation(): Promise<{ lat: number; lng: number } | null> {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      resolve(null)
+      return
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) =>
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        }),
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 },
+    )
+  })
 }
 
 export function CustomerOrder({
@@ -79,8 +108,14 @@ export function CustomerOrder({
 }) {
   const { shop, pricing, settings } = useStore()
 
-  // Customer sign-in state
-  const [customer, setCustomer] = useState<SignedInCustomer | null>(initialCustomer)
+  // Enforce presence gate if shop requires it and session doesn't yet have presence for this shop
+  const initialHasPresence =
+    !settings.requirePresenceCheck ||
+    Boolean(initialCustomer?.presenceShopIds?.includes(shop.id))
+
+  const [customer, setCustomer] = useState<SignedInCustomer | null>(
+    initialCustomer && initialHasPresence ? initialCustomer : null,
+  )
   const [shopOrders, setShopOrders] = useState<Order[]>(initialShopOrders)
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(
     initialShopOrders.find((o) => o.status !== 'completed' && o.status !== 'rejected')
@@ -93,21 +128,31 @@ export function CustomerOrder({
   const [loginPhone, setLoginPhone] = useState(initialCustomer?.phone ?? '')
   const [authAttempted, setAuthAttempted] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
+  const [authStatusText, setAuthStatusText] = useState('')
   const [authError, setAuthError] = useState('')
 
-  // Real Supabase Phone OTP state (when NEXT_PUBLIC_SMS_OTP_ENABLED=true)
+  // Presence verification fallback (4-digit Counter Code)
+  const [showPinInput, setShowPinInput] = useState(
+    Boolean(settings.requirePresenceCheck && !settings.shopLatitude),
+  )
+  const [counterCode, setCounterCode] = useState('')
+
+  // Real Supabase Phone OTP state
   const [otpSent, setOtpSent] = useState(false)
   const [otpCode, setOtpCode] = useState('')
   const [otpVerified, setOtpVerified] = useState(Boolean(initialCustomer?.phoneVerified))
   const [otpMessage, setOtpMessage] = useState('')
 
-  // Multi-file order documents & preferences state
+  // Multi-file order state & instant background parallel upload tracking
   const [uploadedItems, setUploadedItems] = useState<UploadedFileItem[]>([])
   const [draft, setDraft] = useState<PreferenceDraft>(DEFAULT_DRAFT)
   const [attempted, setAttempted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [submittedOrder, setSubmittedOrder] = useState<Order | null>(null)
+
+  const draftOrderIdRef = useRef<string | null>(null)
+  const uploadPromisesRef = useRef<Map<string, Promise<UploadedDocMeta>>>(new Map())
 
   const document: PrintDocument | null =
     uploadedItems.length > 0
@@ -121,15 +166,50 @@ export function CustomerOrder({
         }
       : null
 
-  const selectedPages = document
-    ? draft.pageSelection === 'all'
-      ? document.pages
-      : parsePageRange(document.pages, draft.pageRange).length
-    : 0
+  const multiFile = uploadedItems.length > 1
+
+  let selectedPages = 0
+  let filePageRanges: FilePagePreference[] | undefined
+  let combinedPageRange = draft.pageRange
+
+  if (document) {
+    if (draft.pageSelection === 'all') {
+      selectedPages = document.pages
+    } else if (multiFile) {
+      let validAll = true
+      const perFile: FilePagePreference[] = []
+      const labels: string[] = []
+      for (let i = 0; i < uploadedItems.length; i += 1) {
+        const fDoc = uploadedItems[i].doc
+        const spec = draft.fileRanges?.[i] ?? { pageSelection: 'all' as const, pageRange: '' }
+        const count =
+          spec.pageSelection === 'custom'
+            ? parsePageRange(fDoc.pages, spec.pageRange).length
+            : fDoc.pages
+        if (count <= 0) validAll = false
+        perFile.push({
+          name: fDoc.name,
+          pageSelection: spec.pageSelection,
+          pageRange: spec.pageSelection === 'custom' ? spec.pageRange : '',
+          selectedPages: count,
+        })
+        labels.push(
+          `${fDoc.name}: ${spec.pageSelection === 'custom' ? spec.pageRange || '?' : `All (${fDoc.pages})`}`,
+        )
+      }
+      selectedPages = validAll ? perFile.reduce((s, p) => s + p.selectedPages, 0) : 0
+      filePageRanges = perFile
+      combinedPageRange = labels.join(' | ').slice(0, 240)
+    } else {
+      selectedPages = parsePageRange(document.pages, draft.pageRange).length
+    }
+  }
 
   const preferences: PrintPreferences = {
     ...draft,
+    pageRange: combinedPageRange,
     selectedPages,
+    ...(filePageRanges ? { filePageRanges } : {}),
     collate: draft.collate && draft.copies > 1,
     staple: draft.staple && settings.stapleSupported,
   }
@@ -166,16 +246,137 @@ export function CustomerOrder({
     setDraft((current) => ({ ...current, ...patch }))
   }
 
+  const startBackgroundUploads = useCallback(
+    async (itemsToUpload: UploadedFileItem[]) => {
+      if (!customer || itemsToUpload.length === 0) return
+
+      const idsToMark = new Set(itemsToUpload.map((i) => i.id))
+      setUploadedItems((prev) =>
+        prev.map((item) =>
+          idsToMark.has(item.id)
+            ? { ...item, uploadStatus: 'uploading', uploadError: undefined }
+            : item,
+        ),
+      )
+
+      try {
+        const prepareRes = await fetch('/api/orders/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId: draftOrderIdRef.current ?? undefined,
+            shopId: shop.id,
+            shopSlug: shop.slug,
+            files: itemsToUpload.map((i) => ({
+              name: i.file.name,
+              size: i.file.size,
+            })),
+          }),
+        })
+        const prepareJson = await prepareRes.json()
+        if (!prepareRes.ok) {
+          throw new Error(prepareJson.error || 'Could not prepare upload.')
+        }
+
+        if (!draftOrderIdRef.current && prepareJson.orderId) {
+          draftOrderIdRef.current = prepareJson.orderId as string
+        }
+
+        const targets = prepareJson.uploadTargets as {
+          name: string
+          storagePath: string
+          signedUrl: string
+          token: string
+        }[]
+
+        // Upload ALL files in parallel straight to Supabase Storage
+        await Promise.all(
+          itemsToUpload.map((item, idx) => {
+            const target = targets[idx]
+            const promise = (async (): Promise<UploadedDocMeta> => {
+              if (!target?.signedUrl) {
+                throw new Error(`Missing upload URL for ${item.file.name}`)
+              }
+              const putRes = await fetch(target.signedUrl, {
+                method: 'PUT',
+                headers: {
+                  'Content-Type': item.file.type || 'application/octet-stream',
+                  'cache-control': 'max-age=3600',
+                  'x-upsert': 'false',
+                },
+                body: item.file,
+              })
+              if (!putRes.ok) {
+                const errText = await putRes.text().catch(() => '')
+                throw new Error(
+                  errText || `Upload failed (${putRes.status}) for ${item.file.name}`,
+                )
+              }
+              setUploadedItems((prev) =>
+                prev.map((x) =>
+                  x.id === item.id ? { ...x, uploadStatus: 'ready' } : x,
+                ),
+              )
+              return {
+                storagePath: target.storagePath,
+                originalFilename: item.file.name,
+                fileSize: item.file.size,
+                mimeType: item.file.type || 'application/octet-stream',
+                pageCount: item.doc.pages,
+              }
+            })().catch((err) => {
+              const msg = err instanceof Error ? err.message : 'Upload failed.'
+              setUploadedItems((prev) =>
+                prev.map((x) =>
+                  x.id === item.id
+                    ? { ...x, uploadStatus: 'error', uploadError: msg }
+                    : x,
+                ),
+              )
+              uploadPromisesRef.current.delete(item.id)
+              throw err
+            })
+
+            uploadPromisesRef.current.set(item.id, promise)
+            return promise
+          }),
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Upload failed.'
+        setUploadedItems((prev) =>
+          prev.map((item) =>
+            idsToMark.has(item.id) && item.uploadStatus !== 'ready'
+              ? { ...item, uploadStatus: 'error', uploadError: msg }
+              : item,
+          ),
+        )
+      }
+    },
+    [customer, shop.id, shop.slug],
+  )
+
   function handleDocumentsChange(nextItems: UploadedFileItem[]) {
+    const nextIds = new Set(nextItems.map((i) => i.id))
+    for (const key of Array.from(uploadPromisesRef.current.keys())) {
+      if (!nextIds.has(key)) uploadPromisesRef.current.delete(key)
+    }
+    if (nextItems.length === 0) {
+      draftOrderIdRef.current = null
+    }
     setUploadedItems(nextItems)
     setSubmitError('')
     setDraft((current) => ({
       ...current,
       pageSelection: 'all',
       pageRange: '',
+      fileRanges: nextItems.map(() => ({ pageSelection: 'all', pageRange: '' })),
       collate: nextItems.length > 0 ? current.collate : false,
       staple: nextItems.length > 0 ? current.staple : false,
     }))
+  }
+
+  function handleFilesAdded(added: UploadedFileItem[]) {
+    void startBackgroundUploads(added)
   }
 
   async function handleSendOtp() {
@@ -183,7 +384,7 @@ export function CustomerOrder({
     setOtpMessage('')
     const digits = normalizePhone(loginPhone)
     if (digits.length !== 10) {
-      setAuthError('Enter a valid 10-digit mobile number first.')
+      setAuthError('Enter a valid 10-digit mobile number (with or without +91).')
       return
     }
     setAuthBusy(true)
@@ -238,10 +439,11 @@ export function CustomerOrder({
     event.preventDefault()
     setAuthAttempted(true)
     setAuthError('')
+    setAuthStatusText('')
 
     const cleanName = loginName.trim()
     const cleanPhone = normalizePhone(loginPhone)
-    if (cleanName.length < 2 || !isValidPhone(cleanPhone)) {
+    if (cleanName.length < 2 || cleanPhone.length !== 10) {
       return
     }
     if (SMS_OTP_ENABLED && !otpVerified) {
@@ -251,6 +453,28 @@ export function CustomerOrder({
 
     setAuthBusy(true)
     try {
+      let gpsCoords: { lat: number; lng: number } | null = null
+      const cleanPin = counterCode.trim()
+
+      // Hybrid GPS-first -> 4-digit Counter Code fallback when enabled by shop
+      if (
+        settings.requirePresenceCheck &&
+        !cleanPin &&
+        settings.shopLatitude != null &&
+        settings.shopLongitude != null
+      ) {
+        setAuthStatusText('Checking shop location…')
+        gpsCoords = await requestBrowserLocation()
+        setAuthStatusText('')
+        if (!gpsCoords) {
+          setShowPinInput(true)
+          setAuthError(
+            "GPS location unavailable or blocked. Enter Today's 4-digit Counter Code displayed at the shop.",
+          )
+          return
+        }
+      }
+
       const res = await fetch('/api/customer/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -258,10 +482,15 @@ export function CustomerOrder({
           name: cleanName,
           phone: cleanPhone,
           shopId: shop.id,
+          ...(gpsCoords ? { gps: gpsCoords } : {}),
+          ...(cleanPin ? { counterCode: cleanPin } : {}),
         }),
       })
       const json = await res.json()
       if (!res.ok) {
+        if (json.presenceRequired) {
+          setShowPinInput(true)
+        }
         setAuthError(json.error || 'Could not sign in.')
         return
       }
@@ -276,6 +505,7 @@ export function CustomerOrder({
       setAuthError('Network error while signing in. Please try again.')
     } finally {
       setAuthBusy(false)
+      setAuthStatusText('')
     }
   }
 
@@ -284,8 +514,12 @@ export function CustomerOrder({
     setCustomer(null)
     setShopOrders([])
     setSubmittedOrder(null)
+    setUploadedItems([])
+    draftOrderIdRef.current = null
+    uploadPromisesRef.current.clear()
     setLoginName('')
     setLoginPhone('')
+    setCounterCode('')
     setOtpSent(false)
     setOtpCode('')
     setOtpVerified(false)
@@ -322,79 +556,30 @@ export function CustomerOrder({
 
     setSubmitting(true)
     try {
-      // Step 1: Ask backend to validate shop limits & issue direct signed upload URLs
-      const prepareRes = await fetch('/api/orders/prepare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          shopId: shop.id,
-          shopSlug: shop.slug,
-          files: uploadedItems.map((i) => ({
-            name: i.file.name,
-            size: i.file.size,
-          })),
+      // Trigger parallel uploads for any files that haven't started or errored earlier
+      const pendingItems = uploadedItems.filter(
+        (item) => !uploadPromisesRef.current.has(item.id),
+      )
+      if (pendingItems.length > 0) {
+        await startBackgroundUploads(pendingItems)
+      }
+
+      // Await all parallel upload promises (already done in background for most orders!)
+      const uploadedDocs = await Promise.all(
+        uploadedItems.map((item) => {
+          const p = uploadPromisesRef.current.get(item.id)
+          if (!p) {
+            throw new Error(`Upload did not complete for ${item.file.name}. Please try again.`)
+          }
+          return p
         }),
-      })
-      const prepareJson = await prepareRes.json()
-      if (!prepareRes.ok) {
-        setSubmitError(
-          prepareJson.error || 'Could not prepare upload. Please check your files.',
-        )
-        return
-      }
+      )
 
-      const targets = prepareJson.uploadTargets as {
-        name: string
-        storagePath: string
-        signedUrl: string
-        token: string
-      }[]
-
-      // Step 2: Upload each file straight to the shop's Supabase bucket
-      const uploadedDocs: {
-        storagePath: string
-        originalFilename: string
-        fileSize: number
-        mimeType: string
-        pageCount: number
-      }[] = []
-
-      for (let idx = 0; idx < uploadedItems.length; idx += 1) {
-        const item = uploadedItems[idx]
-        const target = targets[idx]
-        if (!target?.signedUrl) {
-          throw new Error(`Missing upload URL for ${item.file.name}`)
-        }
-        const putRes = await fetch(target.signedUrl, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': item.file.type || 'application/octet-stream',
-            'cache-control': 'max-age=3600',
-            'x-upsert': 'false',
-          },
-          body: item.file,
-        })
-        if (!putRes.ok) {
-          const errText = await putRes.text().catch(() => '')
-          throw new Error(
-            errText || `Failed to upload ${item.file.name} (${putRes.status})`,
-          )
-        }
-        uploadedDocs.push({
-          storagePath: target.storagePath,
-          originalFilename: item.file.name,
-          fileSize: item.file.size,
-          mimeType: item.file.type || 'application/octet-stream',
-          pageCount: item.doc.pages,
-        })
-      }
-
-      // Step 3: Finalize order record in the shop's Supabase database
       const res = await fetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          orderId: prepareJson.orderId,
+          orderId: draftOrderIdRef.current,
           shopId: shop.id,
           shopSlug: shop.slug,
           customerName: customer.name,
@@ -413,6 +598,8 @@ export function CustomerOrder({
       setSubmittedOrder(created)
       setShopOrders((prev) => [created, ...prev])
       setExpandedOrderId(created.id)
+      draftOrderIdRef.current = null
+      uploadPromisesRef.current.clear()
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       setSubmitError(
@@ -428,6 +615,8 @@ export function CustomerOrder({
   function handleNewOrder() {
     setSubmittedOrder(null)
     setUploadedItems([])
+    draftOrderIdRef.current = null
+    uploadPromisesRef.current.clear()
     setDraft(DEFAULT_DRAFT)
     setAttempted(false)
     setSubmitError('')
@@ -574,16 +763,16 @@ export function CustomerOrder({
                     <Input
                       id="signin-phone"
                       type="tel"
-                      inputMode="numeric"
+                      inputMode="tel"
                       autoComplete="tel"
                       disabled={otpVerified}
                       value={loginPhone}
                       onChange={(e) => {
-                        setLoginPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
+                        setLoginPhone(e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16))
                         setOtpSent(false)
                         setOtpVerified(false)
                       }}
-                      placeholder="10-digit mobile number"
+                      placeholder="10-digit number or +91 9876543210"
                       aria-invalid={phoneError}
                       className="h-10 bg-card"
                     />
@@ -591,7 +780,7 @@ export function CustomerOrder({
                       <Button
                         type="button"
                         variant="outline"
-                        disabled={authBusy || normalizePhone(loginPhone).length !== 10}
+                        disabled={authBusy || !isValidPhone(loginPhone)}
                         onClick={handleSendOtp}
                         className="h-10 shrink-0 px-3"
                       >
@@ -600,10 +789,39 @@ export function CustomerOrder({
                     ) : null}
                   </div>
                   {phoneError ? (
-                    <ErrorText>Enter a valid 10-digit mobile number.</ErrorText>
+                    <ErrorText>
+                      Enter a valid 10-digit mobile number (with or without +91).
+                    </ErrorText>
                   ) : null}
                 </div>
               </div>
+
+              {settings.requirePresenceCheck && showPinInput ? (
+                <div className="rounded-lg border border-primary/25 bg-info-soft/70 p-3.5">
+                  <label
+                    htmlFor="counter-code"
+                    className="block text-xs font-semibold text-foreground"
+                  >
+                    Today&apos;s 4-digit Counter Code
+                  </label>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    Ask at the counter or check the small card near the QR stand.
+                  </p>
+                  <div className="mt-2 flex items-center gap-2">
+                    <Input
+                      id="counter-code"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={counterCode}
+                      onChange={(e) =>
+                        setCounterCode(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      }
+                      placeholder="4-digit code"
+                      className="h-9 max-w-[160px] bg-card font-mono text-sm tracking-widest"
+                    />
+                  </div>
+                </div>
+              ) : null}
 
               {SMS_OTP_ENABLED && otpSent && !otpVerified ? (
                 <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3.5 sm:flex-row sm:items-center">
@@ -641,7 +859,7 @@ export function CustomerOrder({
                 {authBusy ? (
                   <>
                     <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    Signing in…
+                    {authStatusText || 'Signing in…'}
                   </>
                 ) : (
                   <>
@@ -653,8 +871,9 @@ export function CustomerOrder({
 
               <p className="flex items-start gap-2 rounded-lg bg-muted px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                 <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                Your session is scoped securely so you can track your active prints and view
-                your past orders at this shop.
+                {settings.requirePresenceCheck
+                  ? 'This shop verifies you are at or near the shop (via location or the 4-digit Counter Code) to prevent fake orders.'
+                  : 'Your session is scoped securely so you can track your active prints and view your past orders at this shop.'}
               </p>
             </form>
           </Panel>
@@ -809,6 +1028,7 @@ export function CustomerOrder({
                       maxFileSizeMb={settings.maxFileSizeMb}
                       maxFilesPerOrder={settings.maxFilesPerOrder}
                       onChange={handleDocumentsChange}
+                      onFilesAdded={handleFilesAdded}
                     />
                   </StepCard>
 
@@ -822,6 +1042,7 @@ export function CustomerOrder({
                       preferences={draft}
                       onChange={patchDraft}
                       document={document}
+                      documents={uploadedItems.map((i) => i.doc)}
                       pricing={pricing}
                       settings={settings}
                     />
@@ -857,7 +1078,7 @@ export function CustomerOrder({
                       {submitting ? (
                         <>
                           <Loader2 className="size-4.5 animate-spin" aria-hidden="true" />
-                          Uploading document &amp; submitting…
+                          Finishing &amp; submitting…
                         </>
                       ) : (
                         <>

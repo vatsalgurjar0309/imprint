@@ -14,6 +14,13 @@ export type OrderStatus =
 export type PaymentStatus = 'paid' | 'unpaid'
 export type Priority = 'normal' | 'urgent'
 
+export interface FilePagePreference {
+  name?: string
+  pageSelection: PageSelection
+  pageRange: string
+  selectedPages: number
+}
+
 export interface PrintPreferences {
   color: ColorMode
   sides: SidesMode
@@ -22,6 +29,7 @@ export interface PrintPreferences {
   pageSelection: PageSelection
   pageRange: string
   selectedPages: number
+  filePageRanges?: FilePagePreference[]
   collate: boolean
   staple: boolean
 }
@@ -43,6 +51,7 @@ export interface PreferenceDraft {
   copies: number
   pageSelection: PageSelection
   pageRange: string
+  fileRanges?: { pageSelection: PageSelection; pageRange: string }[]
   collate: boolean
   staple: boolean
 }
@@ -102,6 +111,11 @@ export interface ShopSettings {
   maxFileSizeMb: number
   maxFilesPerOrder: number
   storageQuotaMb: number
+  requirePresenceCheck: boolean
+  shopLatitude: number | null
+  shopLongitude: number | null
+  presenceRadiusMeters: number
+  counterPin?: string
 }
 
 export interface Shop {

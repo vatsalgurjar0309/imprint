@@ -291,15 +291,15 @@ export function AccountView({
                   <Input
                     id="acct-login-phone"
                     type="tel"
-                    inputMode="numeric"
+                    inputMode="tel"
                     disabled={otpVerified}
                     value={loginPhone}
                     onChange={(e) => {
-                      setLoginPhone(e.target.value.replace(/\D/g, '').slice(0, 10))
+                      setLoginPhone(e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16))
                       setOtpSent(false)
                       setOtpVerified(false)
                     }}
-                    placeholder="10-digit mobile number"
+                    placeholder="10-digit number or +91 9876543210"
                     aria-invalid={lPhoneErr}
                     className="h-10 bg-card"
                   />

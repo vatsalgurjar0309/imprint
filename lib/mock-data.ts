@@ -31,6 +31,10 @@ export const DEFAULT_SETTINGS = {
   maxFileSizeMb: 50,
   maxFilesPerOrder: 10,
   storageQuotaMb: 1024,
+  requirePresenceCheck: false,
+  shopLatitude: null,
+  shopLongitude: null,
+  presenceRadiusMeters: 200,
 }
 
 export const DEMO_CUSTOMER: CustomerProfile = {

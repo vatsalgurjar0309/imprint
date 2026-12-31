@@ -8,7 +8,10 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  MapPin,
+  RefreshCw,
   Send,
+  ShieldCheck,
   Trash2,
   UploadCloud,
 } from 'lucide-react'
@@ -104,7 +107,15 @@ function formatBytesToDisplay(bytes: number): string {
 }
 
 export function ShopSettings() {
-  const { shop, settings, ownerMode, updateSettings, updateShop, refreshOrders } = useStore()
+  const {
+    shop,
+    settings,
+    ownerMode,
+    updateSettings,
+    rotateCounterPin,
+    updateShop,
+    refreshOrders,
+  } = useStore()
 
   const [name, setName] = useState(shop.name)
   const [phone, setPhone] = useState(shop.phone)
@@ -127,6 +138,17 @@ export function ShopSettings() {
   const [dbRequestMsg, setDbRequestMsg] = useState('')
   const [sendingDbReq, setSendingDbReq] = useState(false)
   const [dbReqNotice, setDbReqNotice] = useState('')
+
+  // Fake order protection (GPS + Counter PIN)
+  const [latInput, setLatInput] = useState(
+    settings.shopLatitude != null ? String(settings.shopLatitude) : '',
+  )
+  const [lngInput, setLngInput] = useState(
+    settings.shopLongitude != null ? String(settings.shopLongitude) : '',
+  )
+  const [locBusy, setLocBusy] = useState(false)
+  const [presenceMsg, setPresenceMsg] = useState('')
+  const [rotatingPin, setRotatingPin] = useState(false)
 
   const loadStorageStats = useCallback(async () => {
     if (!ownerMode) return
@@ -464,6 +486,183 @@ export function ShopSettings() {
               </div>
             </div>
           </div>
+        </div>
+      </Panel>
+
+      {/* Anti-Fake Order Protection: GPS Coordinates + 4-Digit Counter Code */}
+      <Panel>
+        <PanelHeader
+          title="Fake order protection (GPS & Counter Code)"
+          description="Verify customers are physically near your shop before they can upload documents."
+        />
+        <div className="flex flex-col gap-4 p-4 sm:p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                <ShieldCheck className="size-4 text-primary" aria-hidden="true" />
+                Require location or 4-digit Counter Code
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                When ON, customers prove they are within your GPS radius — or enter
+                Today&apos;s 4-digit Counter Code if their phone GPS fails indoors.
+              </p>
+            </div>
+            <Switch
+              aria-label="Require presence check"
+              checked={settings.requirePresenceCheck}
+              onCheckedChange={(checked) => {
+                updateSettings({ requirePresenceCheck: checked })
+                setPresenceMsg(
+                  checked
+                    ? 'Presence protection turned ON.'
+                    : 'Presence protection turned OFF.',
+                )
+              }}
+              className="mt-0.5"
+            />
+          </div>
+
+          <div className="grid gap-4 rounded-xl border border-border bg-muted/30 p-4 sm:grid-cols-2">
+            <div>
+              <p className="text-xs font-semibold text-foreground">
+                1. Shop GPS Coordinates
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Stand inside your shop and tap &ldquo;Use My Current Location&rdquo; once.
+              </p>
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <Input
+                  value={latInput}
+                  onChange={(e) => setLatInput(e.target.value)}
+                  placeholder="Latitude"
+                  className="h-9 bg-card font-mono text-xs"
+                />
+                <Input
+                  value={lngInput}
+                  onChange={(e) => setLngInput(e.target.value)}
+                  placeholder="Longitude"
+                  className="h-9 bg-card font-mono text-xs"
+                />
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={locBusy}
+                  onClick={() => {
+                    if (!navigator.geolocation) {
+                      setPresenceMsg('Browser GPS not supported on this device.')
+                      return
+                    }
+                    setLocBusy(true)
+                    navigator.geolocation.getCurrentPosition(
+                      (pos) => {
+                        const lat = Number(pos.coords.latitude.toFixed(6))
+                        const lng = Number(pos.coords.longitude.toFixed(6))
+                        setLatInput(String(lat))
+                        setLngInput(String(lng))
+                        updateSettings({ shopLatitude: lat, shopLongitude: lng })
+                        setPresenceMsg(`Saved shop GPS (${lat}, ${lng}).`)
+                        setLocBusy(false)
+                      },
+                      () => {
+                        setPresenceMsg('Please allow location permission to capture shop GPS.')
+                        setLocBusy(false)
+                      },
+                      { enableHighAccuracy: true, timeout: 8000 },
+                    )
+                  }}
+                  className="h-8 gap-1.5"
+                >
+                  <MapPin className="size-3.5" aria-hidden="true" />
+                  {locBusy ? 'Reading GPS…' : 'Use My Current Location'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const lat = Number(latInput)
+                    const lng = Number(lngInput)
+                    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+                      setPresenceMsg('Enter valid numeric latitude & longitude.')
+                      return
+                    }
+                    updateSettings({ shopLatitude: lat, shopLongitude: lng })
+                    setPresenceMsg('Coordinates saved.')
+                  }}
+                  className="h-8"
+                >
+                  Save coords
+                </Button>
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <label
+                  htmlFor="gps-radius"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Allowed radius:
+                </label>
+                <select
+                  id="gps-radius"
+                  value={settings.presenceRadiusMeters}
+                  onChange={(e) => {
+                    updateSettings({ presenceRadiusMeters: Number(e.target.value) })
+                    setPresenceMsg('Allowed GPS radius updated.')
+                  }}
+                  className="h-8 rounded-lg border border-input bg-card px-2 text-xs text-foreground outline-none"
+                >
+                  <option value={100}>100 meters</option>
+                  <option value={200}>200 meters (recommended)</option>
+                  <option value={300}>300 meters</option>
+                  <option value={500}>500 meters</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold text-foreground">
+                2. Today&apos;s 4-Digit Counter Code (Fallback)
+              </p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                Write or show this code at the counter if a customer&apos;s GPS is blocked.
+              </p>
+              <div className="mt-3 flex items-center gap-3">
+                <div className="rounded-lg border border-primary/30 bg-card px-4 py-2 font-mono text-xl font-bold tracking-[0.25em] text-primary">
+                  {settings.counterPin ?? '----'}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={rotatingPin}
+                  onClick={async () => {
+                    setRotatingPin(true)
+                    const nextPin = await rotateCounterPin()
+                    setRotatingPin(false)
+                    if (nextPin) {
+                      setPresenceMsg(`Counter Code changed to ${nextPin}.`)
+                    }
+                  }}
+                  className="h-9 gap-1.5"
+                >
+                  <RefreshCw
+                    className={cn('size-3.5', rotatingPin && 'animate-spin')}
+                    aria-hidden="true"
+                  />
+                  New Code
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {presenceMsg ? (
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+              <CheckCircle2 className="size-3.5" aria-hidden="true" />
+              {presenceMsg}
+            </p>
+          ) : null}
         </div>
       </Panel>
 

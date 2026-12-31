@@ -53,6 +53,7 @@ interface StoreValue {
   setPayment: (id: string, payment: PaymentStatus) => void
   updatePricing: (pricing: Pricing) => void
   updateSettings: (patch: Partial<ShopSettings>) => void
+  rotateCounterPin: () => Promise<string | null>
   updateShop: (patch: Partial<Shop>) => void
   updateCustomer: (customer: CustomerProfile) => void
 }
@@ -369,6 +370,26 @@ export function StoreProvider({
     [ownerMode],
   )
 
+  const rotateCounterPin = useCallback(async () => {
+    if (!ownerMode) return null
+    try {
+      const res = await fetch('/api/owner/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rotateCounterPin: true }),
+      })
+      if (!res.ok) return null
+      const json = (await res.json()) as { counterPin?: string }
+      if (json.counterPin) {
+        setSettings((current) => ({ ...current, counterPin: json.counterPin }))
+        return json.counterPin
+      }
+      return null
+    } catch {
+      return null
+    }
+  }, [ownerMode])
+
   const updateShop = useCallback(
     (patch: Partial<Shop>) => {
       setShop((current) => {
@@ -415,6 +436,7 @@ export function StoreProvider({
       setPayment,
       updatePricing,
       updateSettings,
+      rotateCounterPin,
       updateShop,
       updateCustomer,
     }),
@@ -438,6 +460,7 @@ export function StoreProvider({
       setPayment,
       updatePricing,
       updateSettings,
+      rotateCounterPin,
       updateShop,
       updateCustomer,
     ],

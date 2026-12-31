@@ -84,17 +84,25 @@ export function OrderSummary({
               Documents ({fileList.length} files)
             </dt>
             <dd className="flex flex-col gap-1">
-              {fileList.map((f, idx) => (
-                <div
-                  key={f.id ?? `${f.name}-${idx}`}
-                  className="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
-                >
-                  <span className="truncate">{f.name}</span>
-                  <span className="shrink-0 text-muted-foreground">
-                    {f.pages} {f.pages === 1 ? 'page' : 'pages'}
-                  </span>
-                </div>
-              ))}
+              {fileList.map((f, idx) => {
+                const fSpec = preferences.filePageRanges?.[idx]
+                const rangeText =
+                  fSpec?.pageSelection === 'custom' && fSpec.pageRange
+                    ? ` · pages ${fSpec.pageRange} (${fSpec.selectedPages}p)`
+                    : ''
+                return (
+                  <div
+                    key={f.id ?? `${f.name}-${idx}`}
+                    className="flex items-center justify-between gap-2 text-xs font-medium text-foreground"
+                  >
+                    <span className="truncate">{f.name}</span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {f.pages} {f.pages === 1 ? 'page' : 'pages'}
+                      {rangeText}
+                    </span>
+                  </div>
+                )
+              })}
             </dd>
           </div>
         ) : (

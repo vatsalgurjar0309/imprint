@@ -39,12 +39,20 @@ export function mapPricingRow(row: PricingRow | null): Pricing {
   }
 }
 
-export function mapSettingsRow(row: SettingsRow | null): ShopSettings {
+export function mapSettingsRow(
+  row: SettingsRow | null,
+  options: { includeCounterPin?: boolean } = {},
+): ShopSettings {
   const extended = row as
     | (SettingsRow & {
         max_file_size_mb?: number
         max_files_per_order?: number
         storage_quota_mb?: number
+        require_presence_check?: boolean
+        shop_latitude?: number | null
+        shop_longitude?: number | null
+        presence_radius_meters?: number
+        counter_pin?: string
       })
     | null
 
@@ -55,6 +63,15 @@ export function mapSettingsRow(row: SettingsRow | null): ShopSettings {
     maxFileSizeMb: Number(extended?.max_file_size_mb ?? 50),
     maxFilesPerOrder: Number(extended?.max_files_per_order ?? 10),
     storageQuotaMb: Number(extended?.storage_quota_mb ?? 1024),
+    requirePresenceCheck: Boolean(extended?.require_presence_check ?? false),
+    shopLatitude:
+      typeof extended?.shop_latitude === 'number' ? extended.shop_latitude : null,
+    shopLongitude:
+      typeof extended?.shop_longitude === 'number' ? extended.shop_longitude : null,
+    presenceRadiusMeters: Number(extended?.presence_radius_meters ?? 200),
+    ...(options.includeCounterPin && extended?.counter_pin
+      ? { counterPin: extended.counter_pin }
+      : {}),
   }
 }
 

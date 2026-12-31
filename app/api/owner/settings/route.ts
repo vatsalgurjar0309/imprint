@@ -97,6 +97,30 @@ export async function PATCH(request: NextRequest) {
     }
     settingsPatch.max_files_per_order = cleanCount
   }
+  if (typeof body.requirePresenceCheck === 'boolean') {
+    settingsPatch.require_presence_check = body.requirePresenceCheck
+  }
+  if (body.shopLatitude === null || typeof body.shopLatitude === 'number') {
+    settingsPatch.shop_latitude = body.shopLatitude
+  }
+  if (body.shopLongitude === null || typeof body.shopLongitude === 'number') {
+    settingsPatch.shop_longitude = body.shopLongitude
+  }
+  if (typeof body.presenceRadiusMeters === 'number') {
+    const r = Math.round(body.presenceRadiusMeters)
+    if (r < 50 || r > 2000) {
+      return NextResponse.json(
+        { error: 'GPS radius must be between 50m and 2000m.' },
+        { status: 400 },
+      )
+    }
+    settingsPatch.presence_radius_meters = r
+  }
+  let newCounterPin: string | undefined
+  if (body.rotateCounterPin === true) {
+    newCounterPin = String(Math.floor(1000 + Math.random() * 9000))
+    settingsPatch.counter_pin = newCounterPin
+  }
 
   if (Object.keys(settingsPatch).length === 0) {
     return NextResponse.json({ error: 'No valid settings supplied.' }, { status: 400 })
@@ -111,5 +135,5 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 })
   }
 
-  return NextResponse.json({ ok: true })
+  return NextResponse.json({ ok: true, ...(newCounterPin ? { counterPin: newCounterPin } : {}) })
 }

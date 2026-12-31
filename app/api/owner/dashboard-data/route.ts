@@ -50,7 +50,7 @@ export async function GET() {
       hours: shopMeta.operatingHours,
     },
     pricing: mapPricingRow(pricingRow),
-    settings: mapSettingsRow(settingsRow),
+    settings: mapSettingsRow(settingsRow, { includeCounterPin: true }),
     orders: mapOrderRows(orderRows ?? [], docRows ?? []),
   })
 }

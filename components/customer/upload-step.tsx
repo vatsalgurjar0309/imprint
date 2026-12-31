@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
+  CheckCircle2,
   Eye,
   FileText,
   FileUp,
@@ -23,14 +24,12 @@ import { formatFileSize } from '@/lib/format'
 import type { PrintDocument } from '@/lib/types'
 import { cn } from '@/lib/utils'
 
-const MAX_FILE_MB = 50
-const MAX_TOTAL_MB = 100
-const MAX_FILES = 10
-
 export interface UploadedFileItem {
   id: string
   doc: PrintDocument
   file: File
+  uploadStatus?: 'idle' | 'uploading' | 'ready' | 'error'
+  uploadError?: string
 }
 
 interface UploadStepProps {
@@ -38,6 +37,7 @@ interface UploadStepProps {
   maxFileSizeMb?: number
   maxFilesPerOrder?: number
   onChange: (items: UploadedFileItem[]) => void
+  onFilesAdded?: (added: UploadedFileItem[]) => void
 }
 
 export function UploadStep({
@@ -45,6 +45,7 @@ export function UploadStep({
   maxFileSizeMb = 50,
   maxFilesPerOrder = 10,
   onChange,
+  onFilesAdded,
 }: UploadStepProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
@@ -102,16 +103,20 @@ export function UploadStep({
     setError('')
     setParsing(true)
     try {
-      const parsedItems: UploadedFileItem[] = []
-      for (const file of incoming) {
-        const doc = await parseDocumentFromFile(file)
-        parsedItems.push({
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          doc,
-          file,
-        })
-      }
+      // Parse all selected PDF/image page counts in parallel
+      const parsedItems = await Promise.all(
+        incoming.map(async (file): Promise<UploadedFileItem> => {
+          const doc = await parseDocumentFromFile(file)
+          return {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            doc,
+            file,
+            uploadStatus: 'idle',
+          }
+        }),
+      )
       onChange([...items, ...parsedItems])
+      onFilesAdded?.(parsedItems)
     } finally {
       setParsing(false)
     }
@@ -165,14 +170,32 @@ export function UploadStep({
                       <Icon className="size-4.5" aria-hidden="true" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-medium break-all text-foreground">
-                        {items.length > 1 ? `${idx + 1}. ` : ''}
-                        {item.doc.name}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-medium break-all text-foreground">
+                          {items.length > 1 ? `${idx + 1}. ` : ''}
+                          {item.doc.name}
+                        </p>
+                        {item.uploadStatus === 'uploading' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[11px] font-medium text-primary">
+                            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                            Uploading
+                          </span>
+                        ) : item.uploadStatus === 'ready' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">
+                            <CheckCircle2 className="size-3" aria-hidden="true" />
+                            Ready
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="mt-0.5 text-xs text-muted-foreground">
                         {item.doc.pages} {item.doc.pages === 1 ? 'page' : 'pages'} ·{' '}
                         {formatFileSize(item.doc.sizeKb)}
                       </p>
+                      {item.uploadStatus === 'error' && item.uploadError ? (
+                        <p className="mt-0.5 text-xs text-destructive">
+                          {item.uploadError}
+                        </p>
+                      ) : null}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">

@@ -54,7 +54,7 @@ export default async function DashboardLayout({
       hours: ctx.membership.shop.operatingHours,
     },
     pricing: mapPricingRow(pricingRow),
-    settings: mapSettingsRow(settingsRow),
+    settings: mapSettingsRow(settingsRow, { includeCounterPin: true }),
     orders: mapOrderRows(orderRows ?? [], docRows ?? []),
   }
 

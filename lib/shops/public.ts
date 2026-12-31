@@ -81,6 +81,10 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
         max_file_size_mb?: number
         max_files_per_order?: number
         storage_quota_mb?: number
+        require_presence_check?: boolean
+        shop_latitude?: number | null
+        shop_longitude?: number | null
+        presence_radius_meters?: number
       })
     | null
 
@@ -123,6 +127,16 @@ export async function getPublicShopBySlug(slug: string): Promise<PublicShopLooku
         maxFileSizeMb: Number(extendedSettings?.max_file_size_mb ?? 50),
         maxFilesPerOrder: Number(extendedSettings?.max_files_per_order ?? 10),
         storageQuotaMb: Number(extendedSettings?.storage_quota_mb ?? 1024),
+        requirePresenceCheck: Boolean(extendedSettings?.require_presence_check ?? false),
+        shopLatitude:
+          typeof extendedSettings?.shop_latitude === 'number'
+            ? extendedSettings.shop_latitude
+            : null,
+        shopLongitude:
+          typeof extendedSettings?.shop_longitude === 'number'
+            ? extendedSettings.shop_longitude
+            : null,
+        presenceRadiusMeters: Number(extendedSettings?.presence_radius_meters ?? 200),
       },
       orders: [],
     },
