@@ -216,15 +216,17 @@ export async function createShopWithOwner(
       input.dedicatedDatabase?.supabaseUrl &&
       input.dedicatedDatabase?.serviceRoleKey
     ) {
-      const cleanUrl = input.dedicatedDatabase.supabaseUrl.trim().replace(/\/+$/, '')
       const cleanKey = input.dedicatedDatabase.serviceRoleKey.trim()
-      const testRes = await testShopDatabaseConnection(cleanUrl, cleanKey)
+      const testRes = await testShopDatabaseConnection(
+        input.dedicatedDatabase.supabaseUrl,
+        cleanKey,
+      )
       if (!testRes.ok) {
         throw new Error(`Dedicated Supabase check failed: ${testRes.message}`)
       }
       await admin.from('shop_databases').upsert({
         shop_id: shop.id,
-        supabase_url: cleanUrl,
+        supabase_url: testRes.normalizedUrl,
         publishable_key: (input.dedicatedDatabase.publishableKey ?? '').trim(),
         service_role_key_enc: encryptSecret(cleanKey),
         key_last4: cleanKey.slice(-4),

@@ -141,7 +141,7 @@ export async function POST(
 
   const { error: upsertErr } = await central.from('shop_databases').upsert({
     shop_id: shopId,
-    supabase_url: supabaseUrl,
+    supabase_url: testResult.normalizedUrl,
     publishable_key: publishableKey,
     service_role_key_enc: encryptedKey,
     key_last4: keyLast4,

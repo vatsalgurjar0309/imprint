@@ -19,6 +19,40 @@ export interface ResolvedShopDatabase {
 }
 
 /**
+ * Normalizes a Supabase Project URL. If an admin accidentally pasted a Supabase
+ * dashboard URL (e.g. `https://supabase.com/dashboard/project/<ref>`), converts it
+ * to `https://<ref>.supabase.co`.
+ */
+export function normalizeSupabaseUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '')
+  const dashMatch = trimmed.match(
+    /^https?:\/\/(?:app\.)?supabase\.com\/(?:dashboard\/)?project\/([a-z0-9]+)/i,
+  )
+  if (dashMatch?.[1]) {
+    return `https://${dashMatch[1]}.supabase.co`
+  }
+  // Strip accidental `/rest/v1` suffix if pasted
+  return trimmed.replace(/\/rest\/v1$/i, '')
+}
+
+function isWrongPublicKeyForSecretField(key: string): boolean {
+  const trimmed = key.trim()
+  if (trimmed.startsWith('sb_publishable_')) return true
+  const parts = trimmed.split('.')
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(
+        Buffer.from(parts[1], 'base64url').toString('utf8'),
+      ) as { role?: string }
+      if (payload.role === 'anon') return true
+    } catch {
+      // not a JWT
+    }
+  }
+  return false
+}
+
+/**
  * Resolves the Supabase client for a shop's operational data & files
  * (customers, orders, order_documents, payments, `order-documents` bucket).
  * Uses the shop's encrypted dedicated Supabase when active, falling back
@@ -81,6 +115,7 @@ export async function getShopDataClient(
 
 export interface ShopDbTestResult {
   ok: boolean
+  normalizedUrl: string
   message: string
   tablesReady: boolean
   bucketReady: boolean
@@ -91,24 +126,52 @@ export async function testShopDatabaseConnection(
   supabaseUrl: string,
   serviceRoleKey: string,
 ): Promise<ShopDbTestResult> {
-  const cleanUrl = supabaseUrl.trim().replace(/\/+$/, '')
-  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(cleanUrl) && !cleanUrl.startsWith('https://')) {
+  const cleanUrl = normalizeSupabaseUrl(supabaseUrl)
+  const cleanKey = serviceRoleKey.trim()
+
+  if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}$/i.test(cleanUrl)) {
     return {
       ok: false,
-      message: 'Enter a valid HTTPS Supabase Project URL (e.g. https://xxxx.supabase.co).',
+      normalizedUrl: cleanUrl,
+      message:
+        'Enter a valid Supabase Project URL like https://yourproject.supabase.co (found under Project Settings -> Data API).',
       tablesReady: false,
       bucketReady: false,
       statsRpcReady: false,
     }
   }
 
-  const client = createClient<Database>(cleanUrl, serviceRoleKey.trim(), {
+  if (!cleanKey) {
+    return {
+      ok: false,
+      normalizedUrl: cleanUrl,
+      message: 'Secret / service_role key is required.',
+      tablesReady: false,
+      bucketReady: false,
+      statsRpcReady: false,
+    }
+  }
+
+  if (isWrongPublicKeyForSecretField(cleanKey)) {
+    return {
+      ok: false,
+      normalizedUrl: cleanUrl,
+      message:
+        'You entered the Publishable / Anon key in the Secret Key field. Please paste the Secret key (sb_secret_...) or service_role key instead.',
+      tablesReady: false,
+      bucketReady: false,
+      statsRpcReady: false,
+    }
+  }
+
+  const client = createClient<Database>(cleanUrl, cleanKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   })
 
+  // Use real GET queries (NOT head: true) so PostgREST returns full error details
   const [ordersCheck, docsCheck, bucketCheck, rpcCheck] = await Promise.all([
-    client.from('orders').select('id', { head: true, count: 'exact' }),
-    client.from('order_documents').select('id', { head: true, count: 'exact' }),
+    client.from('orders').select('id').limit(1),
+    client.from('order_documents').select('id').limit(1),
     client.storage.getBucket('order-documents'),
     client.rpc('get_shop_storage_stats'),
   ])
@@ -118,12 +181,23 @@ export async function testShopDatabaseConnection(
   const statsRpcReady = !rpcCheck.error
 
   if (!tablesReady) {
+    const err = ordersCheck.error || docsCheck.error
+    const rawDetail =
+      err?.message || err?.details || err?.hint || err?.code || ''
+    const isMissingTable =
+      err?.code === 'PGRST205' ||
+      err?.code === '42P01' ||
+      rawDetail.toLowerCase().includes('could not find the table') ||
+      rawDetail.toLowerCase().includes('does not exist')
+
     return {
       ok: false,
-      message:
-        ordersCheck.error?.message ||
-        docsCheck.error?.message ||
-        'Shop tables are missing. Run the Setup SQL script in this Supabase SQL Editor first.',
+      normalizedUrl: cleanUrl,
+      message: isMissingTable
+        ? `Tables are missing in ${cleanUrl} (${rawDetail}). Open that project's SQL Editor, paste and RUN the Shop Setup SQL script, then try again.`
+        : rawDetail
+          ? `Supabase connection error on ${cleanUrl}: ${rawDetail}`
+          : `Could not query tables on ${cleanUrl}. Check that the Project URL and Secret / service_role key belong to the same project.`,
       tablesReady,
       bucketReady,
       statsRpcReady,
@@ -133,9 +207,10 @@ export async function testShopDatabaseConnection(
   if (!bucketReady) {
     return {
       ok: false,
+      normalizedUrl: cleanUrl,
       message:
         bucketCheck.error?.message ||
-        'Private bucket "order-documents" is missing. Run the Setup SQL script in this Supabase SQL Editor.',
+        'Private bucket "order-documents" is missing. Run the Shop Setup SQL script in this Supabase SQL Editor.',
       tablesReady,
       bucketReady,
       statsRpcReady,
@@ -144,9 +219,10 @@ export async function testShopDatabaseConnection(
 
   return {
     ok: true,
+    normalizedUrl: cleanUrl,
     message: statsRpcReady
       ? 'Connected! Shop tables, private bucket, and live storage meter are ready.'
-      : 'Connected! Tables & bucket are ready (run updated Setup SQL for live DB size meter).',
+      : 'Connected! Tables & bucket are ready (re-run latest Setup SQL if you also want the live DB size meter).',
     tablesReady,
     bucketReady,
     statsRpcReady,

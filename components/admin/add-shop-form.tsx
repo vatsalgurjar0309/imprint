@@ -63,6 +63,8 @@ export function AddShopForm() {
   const [serviceRoleKey, setServiceRoleKey] = useState('')
   const [storageQuotaMb, setStorageQuotaMb] = useState(1024)
   const [copiedSetupSql, setCopiedSetupSql] = useState(false)
+  const [testingDb, setTestingDb] = useState(false)
+  const [dbTestFeedback, setDbTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -150,6 +152,30 @@ export function AddShopForm() {
     document.body.appendChild(link)
     link.click()
     link.remove()
+  }
+
+  async function handleTestDedicatedDb() {
+    setTestingDb(true)
+    setDbTestFeedback(null)
+    try {
+      const res = await fetch('/api/admin/shops/test-database', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ supabaseUrl, serviceRoleKey }),
+      })
+      const json = await res.json()
+      setDbTestFeedback({
+        ok: Boolean(json.ok),
+        text: json.message || json.error || 'Test completed.',
+      })
+      if (json.normalizedUrl) {
+        setSupabaseUrl(json.normalizedUrl)
+      }
+    } catch {
+      setDbTestFeedback({ ok: false, text: 'Network error testing Supabase connection.' })
+    } finally {
+      setTestingDb(false)
+    }
   }
 
   if (created) {
@@ -673,11 +699,42 @@ export function AddShopForm() {
                   id="new-db-sec"
                   type="password"
                   value={serviceRoleKey}
-                  onChange={(e) => setServiceRoleKey(e.target.value)}
+                  onChange={(e) => {
+                    setServiceRoleKey(e.target.value)
+                    setDbTestFeedback(null)
+                  }}
                   placeholder="Encrypted server-side before saving"
                   className="h-9 bg-card font-mono text-xs"
                 />
               </div>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={testingDb || !supabaseUrl.trim() || !serviceRoleKey.trim()}
+                onClick={() => void handleTestDedicatedDb()}
+                className="h-8 gap-1.5"
+              >
+                {testingDb ? 'Testing connection…' : 'Test Connection'}
+              </Button>
+              {dbTestFeedback ? (
+                <span
+                  className={cn(
+                    'flex items-center gap-1.5 text-xs font-medium',
+                    dbTestFeedback.ok ? 'text-success' : 'text-destructive',
+                  )}
+                >
+                  {dbTestFeedback.ok ? (
+                    <CheckCircle2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  {dbTestFeedback.text}
+                </span>
+              ) : null}
             </div>
           </div>
 
