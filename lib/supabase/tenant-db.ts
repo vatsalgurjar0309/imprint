@@ -190,14 +190,20 @@ export async function testShopDatabaseConnection(
       rawDetail.toLowerCase().includes('could not find the table') ||
       rawDetail.toLowerCase().includes('does not exist')
 
+    const isPermissionDenied =
+      err?.code === '42501' ||
+      rawDetail.toLowerCase().includes('permission denied')
+
     return {
       ok: false,
       normalizedUrl: cleanUrl,
       message: isMissingTable
         ? `Tables are missing in ${cleanUrl} (${rawDetail}). Open that project's SQL Editor, paste and RUN the Shop Setup SQL script, then try again.`
-        : rawDetail
-          ? `Supabase connection error on ${cleanUrl}: ${rawDetail}`
-          : `Could not query tables on ${cleanUrl}. Check that the Project URL and Secret / service_role key belong to the same project.`,
+        : isPermissionDenied
+          ? `Permission denied on ${cleanUrl} (${rawDetail}). Re-copy and RUN the updated Setup SQL script (or run GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;) in that project's SQL Editor.`
+          : rawDetail
+            ? `Supabase connection error on ${cleanUrl}: ${rawDetail}`
+            : `Could not query tables on ${cleanUrl}. Check that the Project URL and Secret / service_role key belong to the same project.`,
       tablesReady,
       bucketReady,
       statsRpcReady,

@@ -219,8 +219,18 @@ REVOKE ALL ON FUNCTION public.get_shop_storage_stats() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_shop_storage_stats() TO service_role;
 
 GRANT USAGE ON SCHEMA public TO service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON TABLE
+  public.customers,
+  public.orders,
+  public.order_items,
+  public.order_documents,
+  public.order_status_history,
+  public.payments,
+  public.notifications
+TO service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO service_role;
 
 NOTIFY pgrst, 'reload schema';
 `
