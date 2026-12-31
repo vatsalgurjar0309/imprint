@@ -409,6 +409,16 @@ export async function resetOwnerPasswordByAdmin(params: {
   actorUserId: string
 }) {
   const admin = createSupabaseAdminClient()
+  const { data: targetProfile } = await admin
+    .from('profiles')
+    .select('role')
+    .eq('id', params.ownerUserId)
+    .maybeSingle()
+
+  if (targetProfile?.role === 'super_admin') {
+    throw new Error('Cannot modify a Super Admin password from shop owner management.')
+  }
+
   const redirectTo = `${params.appOrigin}/auth/callback?next=/auth/reset-password`
 
   if (params.mode === 'temporary_password') {

@@ -518,6 +518,7 @@ export function AddShopForm() {
                 <Input
                   id="owner-email"
                   type="email"
+                  autoComplete="off"
                   required
                   value={ownerEmail}
                   onChange={(e) => setOwnerEmail(e.target.value)}
@@ -606,6 +607,7 @@ export function AddShopForm() {
                 <Input
                   id="initial-password"
                   type="password"
+                  autoComplete="new-password"
                   required
                   minLength={8}
                   value={initialPassword}
@@ -698,6 +700,7 @@ export function AddShopForm() {
                 <Input
                   id="new-db-sec"
                   type="password"
+                  autoComplete="new-password"
                   value={serviceRoleKey}
                   onChange={(e) => {
                     setServiceRoleKey(e.target.value)

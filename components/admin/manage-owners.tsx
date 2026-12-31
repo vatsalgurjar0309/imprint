@@ -266,6 +266,7 @@ export function ManageOwners({ owners }: { owners: OwnerRow[] }) {
               <Input
                 id="owner-temp-pw"
                 type="password"
+                autoComplete="new-password"
                 value={tempPassword}
                 onChange={(e) => setTempPassword(e.target.value)}
                 placeholder="Temporary password"

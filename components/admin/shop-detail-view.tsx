@@ -666,6 +666,7 @@ export function ShopDetailView({ data }: { data: ShopDetailData }) {
                       <Input
                         id="temp-pass"
                         type="password"
+                        autoComplete="new-password"
                         value={tempPassword}
                         onChange={(e) => setTempPassword(e.target.value)}
                         placeholder="New password"
@@ -817,6 +818,7 @@ export function ShopDetailView({ data }: { data: ShopDetailData }) {
               <Input
                 id="db-sec"
                 type="password"
+                autoComplete="new-password"
                 value={dbSecretKey}
                 onChange={(e) => setDbSecretKey(e.target.value)}
                 placeholder={
