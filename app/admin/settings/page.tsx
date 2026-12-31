@@ -1,4 +1,5 @@
 import { ShieldCheck } from 'lucide-react'
+import { AdminAccountsPanel } from '@/components/admin/admin-accounts-panel'
 import { PageHeader, Panel, PanelHeader } from '@/components/section'
 import { requireSuperAdminPage } from '@/lib/auth/session'
 import { createSupabaseAdminClient } from '@/lib/supabase/admin'
@@ -8,11 +9,18 @@ export default async function AdminSettingsPage() {
   const ctx = await requireSuperAdminPage()
   const admin = createSupabaseAdminClient()
 
-  const { data: logs } = await admin
-    .from('admin_audit_logs')
-    .select('id, actor_user_id, action, target_type, target_id, details, created_at')
-    .order('created_at', { ascending: false })
-    .limit(50)
+  const [{ data: logs }, { data: adminProfiles }] = await Promise.all([
+    admin
+      .from('admin_audit_logs')
+      .select('id, actor_user_id, action, target_type, target_id, details, created_at')
+      .order('created_at', { ascending: false })
+      .limit(50),
+    admin
+      .from('profiles')
+      .select('id, email, full_name, created_at')
+      .eq('role', 'super_admin')
+      .order('created_at', { ascending: true }),
+  ])
 
   return (
     <div className="flex flex-col gap-5">
@@ -39,6 +47,16 @@ export default async function AdminSettingsPage() {
           </div>
         </div>
       </Panel>
+
+      <AdminAccountsPanel
+        initialAdmins={(adminProfiles ?? []).map((p) => ({
+          id: p.id,
+          email: p.email ?? '',
+          fullName: p.full_name ?? '',
+          createdAt: p.created_at,
+        }))}
+        currentUserId={ctx.userId}
+      />
 
       <Panel>
         <PanelHeader
